@@ -34,10 +34,16 @@ extension Color {
 /// State as a shape as well as a colour, so it reads without either.
 struct SessionStateGlyph: View {
     let state: SessionOverview.State
+    /// Next to a count of zero. Colour and motion are for sessions that exist.
+    var isEmpty = false
 
     var body: some View {
         Group {
             switch state {
+            case .working where isEmpty:
+                outline
+            case .waiting where isEmpty:
+                symbol("!", size: 9).foregroundStyle(.secondary).overlay(outline)
             case .working:
                 WorkingRing()
             case .waiting:
@@ -47,12 +53,15 @@ struct SessionStateGlyph: View {
                 symbol("–", size: 10).foregroundStyle(Color.floatingGlyphText)
                     .background(RoundedRectangle(cornerRadius: 3).fill(Color.session(.stopped)))
             case .done:
-                symbol("✓", size: 9).foregroundStyle(.secondary)
-                    .overlay(Circle().strokeBorder(.secondary, lineWidth: 1.5))
+                symbol("✓", size: 9).foregroundStyle(.secondary).overlay(outline)
             }
         }
         .frame(width: 14, height: 14)
         .accessibilityLabel(SessionOverviewWording.stateName(state))
+    }
+
+    private var outline: some View {
+        Circle().strokeBorder(.secondary, lineWidth: 1.5)
     }
 
     private func symbol(_ text: String, size: CGFloat) -> some View {

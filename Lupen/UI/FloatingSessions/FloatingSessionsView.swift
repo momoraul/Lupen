@@ -370,12 +370,12 @@ private struct FloatingSessionCount: View {
         let titles = model.titles(of: state)
         let name = SessionOverviewWording.stateName(state)
         HStack(spacing: 4) {
-            SessionStateGlyph(state: state)
+            SessionStateGlyph(state: state, isEmpty: titles.isEmpty)
             Text("\(titles.count)")
                 .font(.system(size: 11.5, weight: .semibold).monospacedDigit())
-                .foregroundStyle(Color.session(state))
+                .foregroundStyle(titles.isEmpty ? .secondary : Color.session(state))
         }
-        .opacity(titles.isEmpty ? 0.35 : 1)
+        .opacity(titles.isEmpty ? 0.5 : 1)
         .accessibilityElement(children: .ignore)
         .accessibilityLabel("\(titles.count) \(name.lowercased())")
         .help(titles.isEmpty ? "\(name): 0" : "\(name): \(titles.joined(separator: ", "))")
