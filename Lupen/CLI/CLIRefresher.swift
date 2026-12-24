@@ -74,7 +74,7 @@ enum CLIRefresher {
             switch event {
             case .unitImported: imported += 1
             case .unitFailed: failed += 1
-            case .metadataScanCompleted, .idle: break
+            case .metadataScanCompleted, .liveChangesQueued, .idle: break
             }
         }
 

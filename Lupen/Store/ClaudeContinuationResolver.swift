@@ -8,17 +8,18 @@ import Foundation
 enum ClaudeContinuationResolver {
 
     @discardableResult
-    static func run(store: ProviderStore) throws -> ClaudeContinuationLineage.Resolution {
+    static func run(
+        store: ProviderStore
+    ) throws -> (resolution: ClaudeContinuationLineage.Resolution, didChange: Bool) {
         let sessions = try store.sessionRequestMemberships()
         // Nothing can be shared with fewer than two sessions.
         guard sessions.count >= 2 else {
-            return ClaudeContinuationLineage.Resolution(
+            return (ClaudeContinuationLineage.Resolution(
                 hidden: [], canonicalByRawId: [:], ownerByRequestId: [:], affectedRawIds: []
-            )
+            ), false)
         }
 
         let resolution = ClaudeContinuationLineage.resolve(sessions)
-        try store.applyContinuationLineage(resolution)
-        return resolution
+        return (resolution, try store.applyContinuationLineage(resolution))
     }
 }

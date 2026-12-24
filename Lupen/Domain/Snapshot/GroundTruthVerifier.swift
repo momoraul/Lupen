@@ -134,6 +134,22 @@ enum GroundTruthVerifier {
         /// with the verdict lets Verify Costs build rows without querying a
         /// potentially different active store after a source switch.
         let sessionUsageAggregatesById: [String: StoreSessionUsageAggregate]
+
+        /// An imported session keeps its rows while its file grows, so only
+        /// the importer knows that it is behind.
+        func treatingAsPending(_ rawSessionIds: Set<String>, provider: ProviderKind) -> SQLiteVerification {
+            let behind = Set(rawSessionIds.map { ProviderScopedID(provider: provider, rawSessionId: $0).value })
+                .intersection(indexedSessionIds)
+            guard !behind.isEmpty else { return self }
+            return SQLiteVerification(
+                divergences: divergences.filter {
+                    !behind.contains(ProviderScopedID.normalize($0.sessionId, defaultProvider: provider))
+                },
+                pendingSessionIds: pendingSessionIds.union(behind),
+                indexedSessionIds: indexedSessionIds,
+                sessionUsageAggregatesById: sessionUsageAggregatesById
+            )
+        }
     }
 
     /// SQLite-first verification (plan 4.5): session presence,

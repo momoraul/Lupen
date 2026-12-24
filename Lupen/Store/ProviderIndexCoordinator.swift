@@ -51,6 +51,9 @@ enum ProviderIndexEvent: Sendable {
     /// Metadata scan finished — session shells are queryable, the
     /// sidebar can render, and `pendingUnits` detail imports were queued.
     case metadataScanCompleted(provider: ProviderKind, pendingUnits: Int, coverage: StoreCoverage)
+    /// Sessions that were already listed changed, and `pendingUnits` of them
+    /// were queued. The shells are the same as before.
+    case liveChangesQueued(provider: ProviderKind, pendingUnits: Int)
     /// One atomic unit landed; affected scoped session id + fresh
     /// coverage for invalidation-by-event (sidebar row, open
     /// conversation, today cost).
@@ -95,6 +98,7 @@ final class ProviderIndexCoordinator: @unchecked Sendable {
         /// (user prompts kept, non-user body clipped). Overridable so the
         /// safety floor can be tuned per environment rather than baked in.
         var oversizedPieceByteThreshold: Int64 = CodexDetailImporter.defaultOversizedPieceByteThreshold
+        var livePace = LiveChanges.Pace()
         init() {}
     }
 
@@ -121,6 +125,11 @@ final class ProviderIndexCoordinator: @unchecked Sendable {
     private var todayQueue: [String] = []
     private var backfillQueue: [String] = []
     private var pendingIds: Set<String> = []
+    private var live = LiveChanges()
+    private var scheduledPass: Date?
+    /// What the last scan found, by path. nil unless that scan was complete:
+    /// changed files can only be looked at alone when the rest is known.
+    private var inventory: [String: FileDiscovery.DiscoveredFile]?
     private let idleGroup = DispatchGroup()
     /// 5.2b: consecutive scan/unit failures classified as storage
     /// failures (vanished/corrupt DB file, foreign rebuild of the same
@@ -156,6 +165,7 @@ final class ProviderIndexCoordinator: @unchecked Sendable {
             todayQueue.removeAll()
             backfillQueue.removeAll()
             pendingIds.removeAll()
+            forgetLiveChanges()
             let generation = lifecycleGeneration
             let requestId = latestMetadataScanRequestId
             idleGroup.enter()
@@ -171,17 +181,23 @@ final class ProviderIndexCoordinator: @unchecked Sendable {
     /// Same generation — in-flight units keep running.
     func requestRescan() {
         withState {
-            guard isRunning else { return }
-            latestMetadataScanRequestId &+= 1
-            pendingMetadataScanRequests += 1
-            hasCompleteMetadataScan = false
-            let generation = lifecycleGeneration
-            let requestId = latestMetadataScanRequestId
-            idleGroup.enter()
-            queue.async { [weak self] in
-                defer { self?.idleGroup.leave() }
-                self?.scanAndEnqueue(generation: generation, requestId: requestId)
-            }
+            live.endAllRests(now: Date())
+            enqueueFullScan()
+        }
+    }
+
+    /// Call with `stateLock` held.
+    private func enqueueFullScan() {
+        guard isRunning else { return }
+        latestMetadataScanRequestId &+= 1
+        pendingMetadataScanRequests += 1
+        hasCompleteMetadataScan = false
+        let generation = lifecycleGeneration
+        let requestId = latestMetadataScanRequestId
+        idleGroup.enter()
+        queue.async { [weak self] in
+            defer { self?.idleGroup.leave() }
+            self?.scanAndEnqueue(generation: generation, requestId: requestId)
         }
     }
 
@@ -219,6 +235,7 @@ final class ProviderIndexCoordinator: @unchecked Sendable {
             todayQueue.removeAll()
             backfillQueue.removeAll()
             pendingIds.removeAll()
+            forgetLiveChanges()
         }
     }
 
@@ -289,13 +306,12 @@ final class ProviderIndexCoordinator: @unchecked Sendable {
             if supersededCurrentGeneration { pump() }
             return
         }
+        let touchedPaths: Set<String> = withState { live.paths }
         do {
             let inventoryComplete: Bool
             switch source {
             case .claude(let projectsDirectory):
-                inventoryComplete = try ClaudeMetadataScanner(writer: store)
-                    .scan(projectsDirectory: projectsDirectory)
-                    .inventoryComplete
+                inventoryComplete = try scanClaude(projectsDirectory, generation: generation)
             case .codex(let codexHome):
                 inventoryComplete = try CodexMetadataScanner(writer: store)
                     .scan(codexHome: codexHome)
@@ -312,12 +328,14 @@ final class ProviderIndexCoordinator: @unchecked Sendable {
                     sessionRawId: "(metadata-scan)",
                     message: "Source inventory could not be scanned completely."
                 ))
+                withState { schedulePass() }
                 pump()
                 return
             }
 
             let sources = try store.allSourceFiles()
             let pendingUnits = enqueueUnits(from: sources, generation: generation)
+            prioritizeQueued(owning: touchedPaths, in: sources)
             let coverage = try store.coverage()
             guard let sink = metadataScanEventSink(
                 generation: generation,
@@ -329,7 +347,9 @@ final class ProviderIndexCoordinator: @unchecked Sendable {
                 pendingUnits: pendingUnits,
                 coverage: coverage
             ))
+            withState { schedulePass() }
         } catch {
+            withState { inventory = nil }
             guard let sink = metadataScanEventSink(
                 generation: generation,
                 requestId: requestId,
@@ -343,6 +363,159 @@ final class ProviderIndexCoordinator: @unchecked Sendable {
             noteFailureAndRecoverIfPersistent(error, generation: generation)
         }
         pump()
+    }
+
+    private func scanClaude(_ projectsDirectory: URL, generation: UInt64) throws -> Bool {
+        let now = Date()
+        let live: LiveChanges = withState {
+            self.live.didStartFullScan(now: now)
+            return self.live
+        }
+        let discovery = FileDiscovery().discoverJSONLFilesWithDiagnostics(in: projectsDirectory)
+        let summary = try ClaudeMetadataScanner(writer: store).scan(
+            discovery, under: projectsDirectory, isResting: { live.isResting($0, now: now) }
+        )
+        let files = Dictionary(
+            discovery.files.map { ($0.url.standardizedFileURL.path, $0) }, uniquingKeysWith: { $1 }
+        )
+        withState {
+            guard lifecycleGeneration == generation else { return }
+            inventory = summary.inventoryComplete ? files : nil
+            self.live.add(summary.restingPaths)
+        }
+        return summary.inventoryComplete
+    }
+
+    // MARK: - Live changes
+
+    /// The watcher saw these files change. `filesCameOrWent` also stands for
+    /// events that were lost.
+    func noteChanges(paths: Set<String>, filesCameOrWent: Bool) {
+        guard case .claude = source else {
+            // Codex groups files by facts of the whole set, so it always
+            // needs the full scan.
+            let touched = Set(paths.compactMap { try? store.sourceFile(path: $0)?.sessionRawId })
+            requestRescan()
+            for sessionRawId in touched.sorted() { prioritize(sessionRawId: sessionRawId) }
+            return
+        }
+        // A workflow keeps a log next to its transcripts. The index has no
+        // use for it, and would take it for a new file every time.
+        let transcripts = paths.filter {
+            !FileDiscovery.isNonTranscriptWorkflowJSONL(URL(fileURLWithPath: $0))
+        }
+        withState {
+            live.add(transcripts)
+            if filesCameOrWent || inventory == nil { live.requireFullScan() }
+            schedulePass()
+        }
+    }
+
+    /// Imports what this session changed while it was resting.
+    func endRest(sessionRawId: String) {
+        withState {
+            live.endRest(sessionRawId, now: Date())
+            schedulePass()
+        }
+    }
+
+    func endAllRests() {
+        withState {
+            live.endAllRests(now: Date())
+            schedulePass()
+        }
+    }
+
+    /// Sessions whose files hold more than the index does.
+    func sessionsAwaitingImport() throws -> Set<String> {
+        let changed = withState { live.paths }
+        return Set(try store.allSourceFiles().lazy.filter { source in
+            changed.contains(source.path) || [.pending, .metadata, .incomplete].contains(source.parseState)
+        }.compactMap(\.sessionRawId))
+    }
+
+    /// Call with `stateLock` held.
+    private func forgetLiveChanges() {
+        live = LiveChanges(pace: configuration.livePace)
+        scheduledPass = nil
+        inventory = nil
+    }
+
+    /// Call with `stateLock` held.
+    private func schedulePass() {
+        guard isRunning, let next = live.nextPass(now: Date()) else { return }
+        if let scheduledPass, scheduledPass <= next { return }
+        scheduledPass = next
+        let generation = lifecycleGeneration
+        // Wall time goes on while the Mac sleeps, like the dates it is from.
+        queue.asyncAfter(wallDeadline: .now() + max(0, next.timeIntervalSinceNow)) { [weak self] in
+            self?.runPass(scheduledFor: next, generation: generation)
+        }
+    }
+
+    private func runPass(scheduledFor time: Date, generation: UInt64) {
+        let changed: [String: FileDiscovery.DiscoveredFile]? = withState {
+            guard isRunning, lifecycleGeneration == generation, scheduledPass == time else { return nil }
+            scheduledPass = nil
+            // A full scan is on its way and looks at all of it.
+            guard pendingMetadataScanRequests == 0 else { return nil }
+            let now = Date()
+            guard !live.isFullScanDue(now: now) else {
+                enqueueFullScan()
+                return nil
+            }
+            let due = live.takeDue(now: now)
+            let files = (inventory ?? [:]).filter { due.contains($0.key) }
+            guard files.count == due.count else {
+                live.add(due)
+                enqueueFullScan()
+                return nil
+            }
+            return files
+        }
+        guard let changed else { return }
+        do {
+            let summary = try ClaudeMetadataScanner(writer: store).scan(changed: Array(changed.values))
+            guard summary.inventoryComplete else {
+                // One of them is gone.
+                withState {
+                    live.add(Set(changed.keys))
+                    enqueueFullScan()
+                }
+                return
+            }
+            if summary.newSources + summary.changedSources > 0 {
+                let sources = try store.allSourceFiles()
+                let pendingUnits = enqueueUnits(from: sources, generation: generation)
+                prioritizeQueued(owning: Set(changed.keys), in: sources)
+                if pendingUnits > 0, isCurrent(generation) {
+                    emit(.liveChangesQueued(provider: source.provider, pendingUnits: pendingUnits))
+                }
+                pump()
+            }
+            withState { schedulePass() }
+        } catch {
+            guard isCurrent(generation) else { return }
+            withState {
+                inventory = nil
+                hasCompleteMetadataScan = false
+            }
+            emit(.unitFailed(
+                provider: source.provider,
+                sessionRawId: "(metadata-scan)",
+                message: String(describing: error)
+            ))
+            noteFailureAndRecoverIfPersistent(error, generation: generation)
+            pump()
+        }
+    }
+
+    /// Puts the sessions that just changed ahead of the backlog.
+    private func prioritizeQueued(owning paths: Set<String>, in sources: [StoreSourceFile]) {
+        let owners = Set(sources.lazy.filter { paths.contains($0.path) }.compactMap(\.sessionRawId))
+        for sessionRawId in withState({ owners.intersection(pendingIds) }).sorted() {
+            prioritize(sessionRawId: sessionRawId)
+        }
     }
 
     /// Splits non-imported sources into today/backfill unit queues,
@@ -464,6 +637,17 @@ final class ProviderIndexCoordinator: @unchecked Sendable {
             let sources = try store.sourceFiles(sessionRawId: sessionRawId)
             switch source {
             case .claude:
+                let started = Date()
+                defer {
+                    withState {
+                        if lifecycleGeneration == generation {
+                            live.rest(
+                                sessionRawId, paths: sources.map(\.path), importedSince: started, now: Date()
+                            )
+                            schedulePass()
+                        }
+                    }
+                }
                 var importerConfiguration = ClaudeDetailImporter.Configuration()
                 importerConfiguration.writeBatchRowLimit = configuration.writeBatchRowLimit
                 let importer = ClaudeDetailImporter(

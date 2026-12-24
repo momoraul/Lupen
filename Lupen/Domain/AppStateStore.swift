@@ -215,6 +215,8 @@ final class AppStateStore: @unchecked Sendable {
             completion(.failure(.indexUnavailable(identity)))
             return
         }
+        importDelayedChanges?(nil)
+        let sessionsAwaitingImport = sessionsAwaitingImport
         let indexStore = indexSource.store
         let verifier = usageVerifier(for: source.kind)
         let providerName = source.kind.descriptor.displayName
@@ -243,10 +245,11 @@ final class AppStateStore: @unchecked Sendable {
                 )
 
                 let verifyStart = CFAbsoluteTimeGetCurrent()
+                let awaitingImport = try sessionsAwaitingImport?() ?? []
                 let verification = try verifier.verify(
                     report: scan.report,
                     againstSQLite: indexStore
-                )
+                ).treatingAsPending(awaitingImport, provider: source.kind)
                 try verifier.validateSourceUnchanged(scan: scan, source: source)
                 let verifyElapsed = CFAbsoluteTimeGetCurrent() - verifyStart
                 let completedAt = Date()
@@ -482,6 +485,14 @@ final class AppStateStore: @unchecked Sendable {
     /// Installed by the ACTIVE provider's `SQLiteFirstStartup` alongside
     /// `sqliteConversationSource`; the argument is the raw session id.
     var prioritizeSessionImport: ((String) -> Void)?
+
+    /// Imports what a live session changed and the index has put off. nil
+    /// stands for every session. Installed alongside.
+    var importDelayedChanges: ((String?) -> Void)?
+
+    /// Raw ids of the sessions whose files hold more than the index does.
+    /// Reads the index, so not for the main thread. Installed alongside.
+    var sessionsAwaitingImport: (@Sendable () throws -> Set<String>)?
 
     /// True while today's numbers are known-incomplete (sources touched
     /// today still importing) — the status bar shows its placeholder

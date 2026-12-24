@@ -1434,9 +1434,11 @@ extension ProviderStore: VerificationRepository {
     /// (long-context pricing is session-scoped) and stamps `superseded_by`
     /// on pure replays. Idempotent — the `!= owner` guard makes a settled
     /// map a no-op, so steady-state idles do no work.
-    func applyContinuationLineage(_ resolution: ClaudeContinuationLineage.Resolution) throws {
-        guard !resolution.canonicalByRawId.isEmpty else { return }
+    /// - Returns: whether it changed anything.
+    func applyContinuationLineage(_ resolution: ClaudeContinuationLineage.Resolution) throws -> Bool {
+        guard !resolution.canonicalByRawId.isEmpty else { return false }
         var rehomedRows = 0
+        var movedSessions = 0
         try database.pool.write { db in
             // Per-requestId re-home: only rows whose owner actually changed
             // are touched; the SET pulls the owner's canonical token values
@@ -1474,28 +1476,30 @@ extension ProviderStore: VerificationRepository {
             for (rawId, leafRawId) in resolution.canonicalByRawId {
                 if resolution.hidden.contains(rawId) {
                     try db.execute(
-                        sql: "UPDATE sessions SET superseded_by = ? WHERE raw_id = ?",
-                        arguments: [leafRawId, rawId]
+                        sql: "UPDATE sessions SET superseded_by = ? WHERE raw_id = ? AND superseded_by IS NOT ?",
+                        arguments: [leafRawId, rawId, leafRawId]
                     )
                 } else {
                     try db.execute(
-                        sql: "UPDATE sessions SET superseded_by = NULL WHERE raw_id = ?",
+                        sql: "UPDATE sessions SET superseded_by = NULL WHERE raw_id = ? AND superseded_by IS NOT NULL",
                         arguments: [rawId]
                     )
                 }
+                movedSessions += db.changesCount
             }
         }
 
         // Re-home moved rows and rewrote tokens, so the affected sessions'
         // costs are stale — long-context pricing is decided per session.
         // Only runs when something actually moved (settled idles skip it).
-        guard rehomedRows > 0 else { return }
+        guard rehomedRows > 0 else { return movedSessions > 0 }
         let finalizer = SessionCostFinalizer(writer: self)
         for rawId in resolution.affectedRawIds {
             try finalizer.finalize(
                 sessionId: ProviderScopedID(provider: .claudeCode, rawSessionId: rawId).value
             )
         }
+        return true
     }
 }
 

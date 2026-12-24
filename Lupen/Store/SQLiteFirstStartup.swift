@@ -89,7 +89,14 @@ final class SQLiteFirstStartup: @unchecked Sendable {
     /// (a live append) keep showing the number instead of the "…"
     /// placeholder. Resets on day rollover. Main-actor access only.
     private var todayUsageLatch = TodayUsageLatch()
-    private var pendingPriorityIds: Set<String> = []
+    private var selectedRawSessionId: String?
+    private var changedPaths: Set<String> = []
+    private var filesCameOrWent = false
+    /// The index held everything once, so later imports are routine. Main-actor
+    /// access only.
+    private var didFinishIndexing = false
+    /// More sessions than anyone works in at a time are worth showing.
+    private static let routineUnitLimit = 20
     /// Plan 3.5: provider switch = projection swap. An inactive driver
     /// keeps scanning/importing its database but never writes into
     /// `AppStateStore`; activating it re-projects instantly from SQLite.
@@ -287,6 +294,7 @@ final class SQLiteFirstStartup: @unchecked Sendable {
     /// `repairCorruptIndex()`).
     @MainActor
     private func resetProjectionForRebuild() {
+        didFinishIndexing = false
         guard isProjectionActive, let appStore else { return }
         appStore.sessions = []
         appStore.sessionListAggregates = [:]
@@ -314,6 +322,15 @@ final class SQLiteFirstStartup: @unchecked Sendable {
         appStore?.prioritizeSessionImport = { [weak self] rawSessionId in
             self?.prioritizeSelectedSession(rawSessionId)
         }
+        let coordinator = coordinator
+        appStore?.importDelayedChanges = { rawSessionId in
+            if let rawSessionId {
+                coordinator.endRest(sessionRawId: rawSessionId)
+            } else {
+                coordinator.endAllRests()
+            }
+        }
+        appStore?.sessionsAwaitingImport = { try coordinator.sessionsAwaitingImport() }
     }
 
     /// Plan §1 import priority ② — the user selected a session, so its
@@ -322,6 +339,11 @@ final class SQLiteFirstStartup: @unchecked Sendable {
     /// incomplete): `prioritize` alone would re-queue ALREADY-imported
     /// units and re-import a session on every click.
     func prioritizeSelectedSession(_ rawSessionId: String) {
+        // The list selects its row again whenever it reloads.
+        if rawSessionId != selectedRawSessionId {
+            selectedRawSessionId = rawSessionId
+            coordinator.endRest(sessionRawId: rawSessionId)
+        }
         let store = coordinator.store
         let coordinator = self.coordinator
         DispatchQueue.global(qos: .userInitiated).async {
@@ -340,11 +362,11 @@ final class SQLiteFirstStartup: @unchecked Sendable {
 
     // MARK: - Live updates (plan 3.4)
 
-    /// FSEvents → debounced rescan: the scanner demotes exactly the
-    /// changed sources, the coordinator re-queues their units, and the
-    /// touched session jumps the queue so an open conversation updates
-    /// first. Units always restart from byte 0 (G13) — re-import is
-    /// idempotent, so there is no tail-cursor state to corrupt.
+    /// FSEvents → debounced note to the coordinator: it demotes exactly the
+    /// changed sources, re-queues their units, and lets the touched session
+    /// jump the queue so an open conversation updates first. Units always
+    /// restart from byte 0 (G13) — re-import is idempotent, so there is no
+    /// tail-cursor state to corrupt.
     private func startWatching() {
         let directory: URL
         switch source {
@@ -359,18 +381,16 @@ final class SQLiteFirstStartup: @unchecked Sendable {
                 self?.handleFileEvent(url: nil)
             }
         )
-        fileWatcher.startWatching(directory: directory)
+        fileWatcher.startWatching(directory: directory, followsFolders: provider == .claudeCode)
     }
 
     private func handleFileEvent(url: URL?) {
         Task { @MainActor [weak self] in
             guard let self else { return }
-            if let url,
-               let sourceRow = try? self.coordinator.store.sourceFile(
-                   path: url.standardizedFileURL.path
-               ),
-               let sessionRawId = sourceRow.sessionRawId {
-                self.pendingPriorityIds.insert(sessionRawId)
+            if let url {
+                self.changedPaths.insert(url.standardizedFileURL.path)
+            } else {
+                self.filesCameOrWent = true
             }
             self.scheduleRescan()
         }
@@ -385,14 +405,11 @@ final class SQLiteFirstStartup: @unchecked Sendable {
             try? await Task.sleep(nanoseconds: UInt64(delay * 1_000_000_000))
             guard let self else { return }
             self.rescanScheduled = false
-            let priorityIds = self.pendingPriorityIds
-            self.pendingPriorityIds.removeAll()
-            // Rescan first (FIFO on the coordinator queue), then jump
-            // the touched sessions ahead of the re-queued backlog.
-            self.coordinator.requestRescan()
-            for sessionRawId in priorityIds.sorted() {
-                self.coordinator.prioritize(sessionRawId: sessionRawId)
-            }
+            self.coordinator.noteChanges(
+                paths: self.changedPaths, filesCameOrWent: self.filesCameOrWent
+            )
+            self.changedPaths = []
+            self.filesCameOrWent = false
         }
     }
 
@@ -426,11 +443,11 @@ final class SQLiteFirstStartup: @unchecked Sendable {
         lineageResolveInFlight = true
         let store = coordinator.store
         DispatchQueue.global(qos: .utility).async { [weak self] in
-            let resolution = try? ClaudeContinuationResolver.run(store: store)
+            let didChange = (try? ClaudeContinuationResolver.run(store: store))?.didChange ?? false
             Task { @MainActor [weak self] in
                 guard let self else { return }
                 self.lineageResolveInFlight = false
-                if let resolution, !resolution.hidden.isEmpty {
+                if didChange {
                     self.refreshSessions(force: true)
                 }
             }
@@ -502,10 +519,16 @@ final class SQLiteFirstStartup: @unchecked Sendable {
             }
             return
         }
-        if case .metadataScanCompleted = event {
+        if case .metadataScanCompleted(_, let pendingUnits, let coverage) = event {
             metadataInventoryIncomplete = false
+            if pendingUnits == 0, coverage.isComplete {
+                didFinishIndexing = true
+            } else if coverage.importedSources == 0 {
+                didFinishIndexing = false   // wiped, so it is being built again
+            }
         }
         if case .idle = event {
+            didFinishIndexing = true
             // Pricing-table bumps without a schema bump leave imported
             // rows priced at the old version (6.8 — the fable rows sat
             // at $0 after a v1-priced rebuild). Once the queue drains,
@@ -538,6 +561,7 @@ final class SQLiteFirstStartup: @unchecked Sendable {
             progress.phase = isSettled ? .done : .indexing
             progress.pendingUnits = pendingUnits
             progress.processedUnits = 0
+            progress.isRoutineUpdate = isRoutine(pendingUnits: pendingUnits, after: appStore.launchProgress)
             progress.startedAt = Date()
             appStore.launchProgress = progress
             if isSettled {
@@ -550,8 +574,23 @@ final class SQLiteFirstStartup: @unchecked Sendable {
                 resolveContinuationLineages()
             }
             recordSidebarReadyIfNeeded(appStore: appStore, pendingUnits: pendingUnits)
+        case .liveChangesQueued(_, let pendingUnits):
+            guard let appStore else { return }
+            if appStore.launchProgress.phase == .indexing {
+                appStore.launchProgress.pendingUnits += pendingUnits
+            } else {
+                var progress = LaunchProgress.transition(to: .indexing)
+                progress.pendingUnits = pendingUnits
+                progress.isRoutineUpdate = isRoutine(pendingUnits: pendingUnits, after: appStore.launchProgress)
+                appStore.launchProgress = progress
+            }
         case .unitImported:
-            refreshSessions(force: false)
+            if appStore?.launchProgress.isRoutineUpdate == true {
+                // Mostly the only unit: `.idle` follows and refreshes.
+                scheduleTrailingRefresh()
+            } else {
+                refreshSessions(force: false)
+            }
             if let appStore, appStore.launchProgress.phase == .indexing {
                 appStore.launchProgress.processedUnits += 1
             }
@@ -569,6 +608,13 @@ final class SQLiteFirstStartup: @unchecked Sendable {
         case .unitFailed:
             break   // handled (and logged) before the projection guard
         }
+    }
+
+    /// A longer job stays one until it is done, whatever joins it.
+    @MainActor
+    private func isRoutine(pendingUnits: Int, after current: LaunchProgress) -> Bool {
+        let isLongJobRunning = current.phase == .indexing && !current.isRoutineUpdate
+        return didFinishIndexing && !isLongJobRunning && pendingUnits <= Self.routineUnitLimit
     }
 
     @MainActor

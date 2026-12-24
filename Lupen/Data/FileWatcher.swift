@@ -15,6 +15,8 @@ import CoreServices
 /// passes an empty `Data()` (callers already discarded it with `_`).
 final class FileWatcher: @unchecked Sendable {
     private let queue = DispatchQueue(label: "com.momoraul.lupen.filewatcher", qos: .utility)
+    /// `queue` access only.
+    private var followsFolders = false
 
     private nonisolated(unsafe) var stream: FSEventStreamRef?
     private nonisolated(unsafe) var onFileAppend: ((URL, Data) -> Void)?
@@ -40,10 +42,14 @@ final class FileWatcher: @unchecked Sendable {
     /// Watches the full subtree of `directory`. Tears down any existing stream
     /// first. Event latency is 250ms — live appends still arrive ahead of the
     /// debounced rebuild (300ms+), so the user perceives no delay.
-    nonisolated func startWatching(directory: URL) {
+    ///
+    /// `followsFolders`: also report folders that moved or went away, and
+    /// events macOS dropped, as a directory change.
+    nonisolated func startWatching(directory: URL, followsFolders: Bool = false) {
         queue.sync { [weak self] in
             guard let self else { return }
             self.tearDownStreamLocked()
+            self.followsFolders = followsFolders
 
             var context = FSEventStreamContext(
                 version: 0,
@@ -127,7 +133,10 @@ final class FileWatcher: @unchecked Sendable {
         for (index, path) in paths.enumerated() {
             let isJSONL = path.hasSuffix(".jsonl")
             let isWorkflowMetadata = Self.isWorkflowMetadataPath(path)
-            guard isJSONL || isWorkflowMetadata else { continue }
+            guard isJSONL || isWorkflowMetadata else {
+                if followsFolders, Self.concealsFileChanges(flags[index]) { sawDirectoryMutation = true }
+                continue
+            }
             if isJSONL { jsonlCount += 1 }
             if isWorkflowMetadata { workflowMetadataCount += 1 }
             let flag = flags[index]
@@ -193,6 +202,15 @@ final class FileWatcher: @unchecked Sendable {
                 context: "FileWatcher"
             )
         }
+    }
+
+    /// A moved or deleted folder reports nothing for the files in it, and
+    /// under load macOS drops events and names only a folder to look through.
+    private static func concealsFileChanges(_ flags: FSEventStreamEventFlags) -> Bool {
+        func has(_ flag: Int) -> Bool { flags & FSEventStreamEventFlags(flag) != 0 }
+        return has(kFSEventStreamEventFlagMustScanSubDirs)
+            || has(kFSEventStreamEventFlagItemIsDir)
+                && (has(kFSEventStreamEventFlagItemRenamed) || has(kFSEventStreamEventFlagItemRemoved))
     }
 
     private static func isWorkflowMetadataPath(_ path: String) -> Bool {

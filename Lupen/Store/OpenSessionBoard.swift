@@ -102,9 +102,28 @@ final class OpenSessionBoard {
     // MARK: - Refreshing
 
     private func apply(_ listing: OpenSessionListing) {
+        importTurnBoundaries(from: self.listing, to: listing)
         self.listing = listing
         isUnreadable = listing == .unreadable
         refresh()
+    }
+
+    /// The index puts off a large session that is being written to. Its new
+    /// ask and its answer should not wait.
+    private func importTurnBoundaries(from old: OpenSessionListing, to new: OpenSessionListing) {
+        guard case .sessions(let before) = old, case .sessions(let after) = new else { return }
+        let wasWorking = Dictionary(
+            before.map { ($0.sessionId, $0.activity == .working) }, uniquingKeysWith: { first, _ in first }
+        )
+        let turned = after.filter { session in
+            wasWorking[session.sessionId].map { $0 != (session.activity == .working) } ?? false
+        }
+        guard !turned.isEmpty else { return }
+        Task { [weak self] in
+            // The status can change a moment before the line is written.
+            try? await Task.sleep(for: .seconds(1))
+            for session in turned { self?.store.importDelayedChanges?(session.sessionId) }
+        }
     }
 
     private func observeIndex() {
