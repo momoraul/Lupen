@@ -13,14 +13,14 @@ import Foundation
 /// The words stay as written. Only the lead-in that a "Next" label repeats
 /// ("다음은", "Next,") is left out.
 struct RecapParts: Equatable, Sendable {
-    /// The whole recap.
-    let text: String
+    /// What was done, in full.
     let progress: String
     /// nil when the recap names no next step.
     let next: String?
-    /// `progress` to the end of its last sentence, for where `next` is not
-    /// shown: "Reviewing the pull requests…" alone would say too little.
-    let title: String
+    /// What the work is about, short enough to head the session.
+    let subject: String
+    /// How far it got. nil when the recap says no more than the subject.
+    let status: String?
 
     /// `next` asks the user for something, so it can stand in for the question
     /// the answer ended with.
@@ -28,16 +28,18 @@ struct RecapParts: Equatable, Sendable {
 
     init(_ recap: String) {
         let text = OverviewText.cleanLine(recap)
-        self.text = text
         let cut = Self.cut(in: text)
         let done = text[..<(cut?.end ?? text.endIndex)].trimmingCharacters(in: Self.joints)
         guard let cut, !done.isEmpty, cut.nextStart < text.endIndex else {
-            (progress, next, title) = (text, nil, text)
+            (progress, next) = (text, nil)
+            let line = SubjectLine(text)
+            (subject, status) = (line.subject, line.rest)
             return
         }
         next = Self.withoutLeadIn(String(text[cut.nextStart...]))
-        progress = cut.sentenceEnd == nil ? done : "\(done)…"
-        title = cut.sentenceEnd.map { text[..<$0].trimmingCharacters(in: .whitespaces) } ?? done
+        progress = cut.endsSentence ? done : "\(done)…"
+        let line = SubjectLine(done)
+        (subject, status) = (line.subject, line.rest.map { cut.endsSentence ? $0 : "\($0)…" })
     }
 
     private static let joints = CharacterSet(charactersIn: " ,;")
@@ -46,18 +48,18 @@ struct RecapParts: Equatable, Sendable {
     private struct Cut {
         let end: String.Index
         let nextStart: String.Index
-        /// Set when the cut is inside a sentence.
-        var sentenceEnd: String.Index?
+        let endsSentence: Bool
 
         init(at start: String.Index) {
             end = start
             nextStart = start
+            endsSentence = true
         }
 
-        init(joint: Range<String.Index>, sentenceEnd: String.Index?) {
+        init(joint: Range<String.Index>, endsSentence: Bool) {
             end = joint.lowerBound
             nextStart = joint.upperBound
-            self.sentenceEnd = sentenceEnd
+            self.endsSentence = endsSentence
         }
     }
 
@@ -78,7 +80,7 @@ struct RecapParts: Equatable, Sendable {
                 // "… is done: #12 Next, …" ends a sentence without a period.
                 let endsSentence = text[..<joint.lowerBound].last.map { ")].!?".contains($0) || $0.isNumber } ?? false
                 let isComma = text[joint].contains { ",;".contains($0) }
-                return Cut(joint: joint, sentenceEnd: endsSentence && !isComma ? nil : end)
+                return Cut(joint: joint, endsSentence: endsSentence && !isComma)
             }
             if index > 0, isRequest(sentence) { return Cut(at: start) }
         }
@@ -92,13 +94,9 @@ struct RecapParts: Equatable, Sendable {
 
     private static func withoutLeadIn(_ next: String) -> String {
         guard let match = OverviewText.firstMatch(of: leadIn, in: next) else { return next }
-        let text = next[match.upperBound...]
-        // Not after Korean, where a sentence may start with a name such as
-        // "develop", and not for "iOS".
-        guard next.first?.isASCII == true, text.prefix(while: \.isLetter).allSatisfy(\.isLowercase) else {
-            return String(text)
-        }
-        return text.prefix(1).uppercased() + text.dropFirst()
+        let text = String(next[match.upperBound...])
+        // After Korean, a sentence may start with a name such as "develop".
+        return next.first?.isASCII == true ? OverviewText.sentenceCased(text) : text
     }
 
     // The patterns name only what looks ahead. A next step they miss is still

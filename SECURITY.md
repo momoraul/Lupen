@@ -17,8 +17,14 @@ Lupen only reads files under:
   The `.key` files beside them hold credentials and are never opened.
 - The `.git/HEAD` file of the folders those sessions run in — the branch name,
   read only while **Settings ▸ Floating Sessions** shows branches (off by
-  default). Lupen runs no git command and opens no other file there, except the
-  `.git` file through which a worktree names its `HEAD`.
+  default).
+- The `.git/logs/HEAD` file of the folders a session worked in — titles and
+  times of the commits made there, read while a surface that shows session
+  overviews is in use. Folders for which macOS would ask you first (Desktop,
+  Documents, Downloads, iCloud Drive, other volumes) are left out.
+
+Lupen runs no git command and opens no other file in those folders, except the
+`.git` file through which a worktree names its repository.
 
 The transcript directory is opened **read-only**. New entries are picked up via
 `DispatchSource.makeFileSystemObjectSource(.extend)` — the same kernel

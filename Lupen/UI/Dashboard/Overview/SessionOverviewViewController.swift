@@ -9,11 +9,11 @@ import AppKit
 import Observation
 
 /// The Overview side of the dashboard's right pane: where the selected session
-/// stands, and the asks and outcomes that led there.
+/// stands, and the work that led there.
 @MainActor
 final class SessionOverviewViewController: NSViewController {
 
-    /// (session id, turn id) of the flow row that was clicked.
+    /// (session id, turn id) of the prompt that was clicked.
     var onTurnSelected: ((String, String) -> Void)?
 
     /// Nothing is read while the pane is on Turns.
@@ -33,15 +33,21 @@ final class SessionOverviewViewController: NSViewController {
     private let placeholder = NSStackView()
 
     private var sessionId: String?
-    private var rendered: (sessionId: String, overview: SessionOverview)?
+    /// The day is part of it: rows say "Today" and "Yesterday".
+    private var rendered: (sessionId: String, overview: SessionOverview, day: Date)?
     private var loadTask: Task<Void, Never>?
     private var loadingNoticeTask: Task<Void, Never>?
     private var recheckTask: Task<Void, Never>?
-    /// Days the user opened or closed, against the default of newest-only.
-    private var dayOverrides: [Date: Bool] = [:]
+    private var openedChapters: Set<ChapterList.Row.ID> = []
+    private var showsAllChapters = false
+    private var showsAllCurrentPrompts = false
     private var fittedWidth: CGFloat = 0
 
-    private static let horizontalInset: CGFloat = 18
+    private static let horizontalInset: CGFloat = 24
+    /// Longer lines are hard to follow back to their start.
+    private static let maximumWidth: CGFloat = 720
+    private static let chapterLimit = 12
+    private static let currentPromptLimit = 4
     private static let loadingNoticeDelay: Duration = .milliseconds(300)
     private static let clockCheckInterval: Duration = .seconds(60)
 
@@ -68,6 +74,14 @@ final class SessionOverviewViewController: NSViewController {
     override func viewDidLoad() {
         super.viewDidLoad()
         observe()
+        NotificationCenter.default.addObserver(
+            self, selector: #selector(dayChanged), name: .NSCalendarDayChanged, object: nil
+        )
+    }
+
+    /// Posted on any thread.
+    @objc private nonisolated func dayChanged() {
+        DispatchQueue.main.async { [weak self] in self?.reload() }
     }
 
     override func viewDidLayout() {
@@ -79,14 +93,14 @@ final class SessionOverviewViewController: NSViewController {
     }
 
     private var contentWidth: CGFloat {
-        scrollView.contentView.bounds.width - 2 * Self.horizontalInset
+        min(Self.maximumWidth, scrollView.contentView.bounds.width - 2 * Self.horizontalInset)
     }
 
     private func setupScrollView(in container: NSView) {
         stack.orientation = .vertical
         stack.alignment = .leading
         stack.spacing = 0
-        stack.edgeInsets = NSEdgeInsets(top: 14, left: 0, bottom: 20, right: 0)
+        stack.edgeInsets = NSEdgeInsets(top: 20, left: 0, bottom: 24, right: 0)
         stack.translatesAutoresizingMaskIntoConstraints = false
         documentView.translatesAutoresizingMaskIntoConstraints = false
         documentView.addSubview(stack)
@@ -99,6 +113,10 @@ final class SessionOverviewViewController: NSViewController {
         scrollView.translatesAutoresizingMaskIntoConstraints = false
         container.addSubview(scrollView)
 
+        let fillsWidth = stack.trailingAnchor.constraint(
+            equalTo: documentView.trailingAnchor, constant: -Self.horizontalInset
+        )
+        fillsWidth.priority = .defaultHigh
         NSLayoutConstraint.activate([
             scrollView.topAnchor.constraint(equalTo: container.topAnchor),
             scrollView.leadingAnchor.constraint(equalTo: container.leadingAnchor),
@@ -111,7 +129,8 @@ final class SessionOverviewViewController: NSViewController {
 
             stack.topAnchor.constraint(equalTo: documentView.topAnchor),
             stack.leadingAnchor.constraint(equalTo: documentView.leadingAnchor, constant: Self.horizontalInset),
-            stack.trailingAnchor.constraint(equalTo: documentView.trailingAnchor, constant: -Self.horizontalInset),
+            stack.widthAnchor.constraint(lessThanOrEqualToConstant: Self.maximumWidth),
+            fillsWidth,
             stack.bottomAnchor.constraint(equalTo: documentView.bottomAnchor),
         ])
     }
@@ -146,7 +165,9 @@ final class SessionOverviewViewController: NSViewController {
     func showSession(sessionId: String) {
         guard sessionId != self.sessionId else { return }
         self.sessionId = sessionId
-        dayOverrides = [:]
+        openedChapters = []
+        showsAllChapters = false
+        showsAllCurrentPrompts = false
         reload()
     }
 
@@ -215,8 +236,9 @@ final class SessionOverviewViewController: NSViewController {
             }
         }
         let isSameSession = rendered?.sessionId == sessionId
-        if isSameSession, rendered?.overview == overview { return }
-        rendered = (sessionId, overview)
+        let today = Calendar.current.startOfDay(for: Date())
+        if isSameSession, rendered?.overview == overview, rendered?.day == today { return }
+        rendered = (sessionId, overview, today)
         placeholder.isHidden = true
         scrollView.isHidden = false
         render(overview, keepingScroll: isSameSession)
@@ -228,24 +250,9 @@ final class SessionOverviewViewController: NSViewController {
         let origin = scrollView.contentView.bounds.origin
         stack.arrangedSubviews.forEach { $0.removeFromSuperview() }
 
-        summaryRows(for: overview).forEach(add)
-        add(flowHeader(for: overview))
-        for (offset, day) in overview.days.reversed().enumerated() {
-            let isExpanded = dayOverrides[day.date] ?? (offset == 0)
-            let header = OverviewDayHeaderView(day: day, isExpanded: isExpanded)
-            header.onClick = { [weak self] in self?.toggle(day, isExpanded: isExpanded) }
-            add(header)
-            guard isExpanded else { continue }
-            for exchange in day.exchanges.reversed() {
-                let isPending = overview.now == .working && exchange == overview.lastAsk
-                let row = OverviewExchangeRowView(exchange: exchange, pending: isPending ? (
-                    SessionOverviewWording.stateName(overview.state, waiting: overview.waiting),
-                    SessionOverviewWording.stateColor(overview.state)
-                ) : nil)
-                row.onClick = { [weak self] in self?.open(exchange) }
-                add(row)
-            }
-        }
+        addHeadline(of: overview)
+        addCurrentPrompts(of: overview)
+        addChapters(of: overview)
 
         view.layoutSubtreeIfNeeded()
         scrollView.contentView.scroll(to: keepingScroll ? origin : .zero)
@@ -258,8 +265,8 @@ final class SessionOverviewViewController: NSViewController {
         if contentWidth > 0 { (row as? OverviewWrappingRow)?.fit(width: contentWidth) }
     }
 
-    private func toggle(_ day: SessionOverview.Day, isExpanded: Bool) {
-        dayOverrides[day.date] = !isExpanded
+    private func rerender(_ change: () -> Void) {
+        change()
         if let rendered { render(rendered.overview, keepingScroll: true) }
     }
 
@@ -268,131 +275,131 @@ final class SessionOverviewViewController: NSViewController {
         onTurnSelected?(sessionId, exchange.turnId)
     }
 
-    private func summaryRows(for overview: SessionOverview) -> [NSView] {
-        var rows: [NSView] = [OverviewSummaryRowView(
-            caption: "You asked",
-            detail: SessionOverviewWording.time(overview.lastAsk.askedAt),
-            text: OverviewRowStyle.ask(overview.lastAsk, font: OverviewRowStyle.bodyFont)
+    // MARK: Where it stands
+
+    private func addHeadline(of overview: SessionOverview) {
+        var headline = [OverviewRowStyle.text(
+            overview.subject, font: OverviewRowStyle.headingFont, color: .labelColor
         )]
+        if let status = overview.status { headline.append(body(status)) }
+        let heading = OverviewTextRow(
+            headline, firstTextLines: 3, insets: .init(top: 0, left: 0, bottom: 12, right: 0), spacing: 6
+        )
+        heading.toolTip = overview.subject
+        add(heading)
 
-        switch overview.now {
-        case .recap(let recap, let createdAt):
-            rows.append(OverviewSummaryRowView(
-                caption: "So far", detail: "Recap · \(SessionOverviewWording.time(createdAt))",
-                text: OverviewRowStyle.text(recap.progress, font: OverviewRowStyle.bodyFont, color: .labelColor)
-            ))
-            if let next = recap.next {
-                rows.append(OverviewSummaryRowView(caption: "Next", detail: nil, text: lead(next, rest: "")))
-            }
-            if let reason = overview.stopReason { rows.append(stoppedRow(reason, overview)) }
-        case .reply(let text):
-            rows.append(nowRow(text, detail: "Start of the answer"))
-        case .stopped(let reason):
-            rows.append(stoppedRow(reason, overview))
-        case .working where overview.waiting == nil:
-            rows.append(OverviewSummaryRowView(
-                caption: "Working",
-                captionColor: SessionOverviewWording.stateColor(.working),
-                detail: "since \(SessionOverviewWording.time(overview.stateSince))",
-                text: OverviewRowStyle.text(
-                    "The answer isn’t finished yet.", font: OverviewRowStyle.bodyFont, color: .labelColor
-                )
-            ))
-        case .working:
-            break
+        var highlights = OverviewHighlight.highlights(of: overview)
+        if let first = highlights.first, first.captionDetail == nil {
+            highlights[0].captionDetail = SessionOverviewWording.time(overview.stateSince)
         }
-
-        if let waiting = overview.waiting { rows.append(waitingRow(waiting)) }
-        if let recap = overview.earlierRecap { rows.append(earlierRow(recap)) }
-        return rows
-    }
-
-    private func nowRow(_ text: String, detail: String) -> NSView {
-        let sentences = OverviewText.splitSentences(text)
-        return OverviewSummaryRowView(
-            caption: "Now", detail: detail,
-            text: lead(sentences.first ?? text, rest: sentences.dropFirst().joined(separator: " "))
-        )
-    }
-
-    private func stoppedRow(_ reason: SessionOverview.StopReason, _ overview: SessionOverview) -> NSView {
-        OverviewSummaryRowView(
-            caption: "Stopped",
-            captionColor: SessionOverviewWording.stateColor(.stopped),
-            detail: SessionOverviewWording.time(overview.stateSince),
-            text: lead(
-                SessionOverviewWording.summary(of: reason),
-                rest: SessionOverviewWording.detail(of: reason) ?? ""
-            )
-        )
-    }
-
-    private func waitingRow(_ waiting: SessionOverview.Waiting) -> NSView {
-        let font = NSFont.systemFont(ofSize: 13, weight: .semibold)
-        let text: NSAttributedString
-        if case .question(let question) = waiting, !question.items.isEmpty {
-            let lines = [question.sentence].compactMap { $0 } + question.items.map { "• \($0)" }
-            text = OverviewRowStyle.text(lines.joined(separator: "\n"), font: font, color: .labelColor)
-        } else {
-            text = OverviewRowStyle.text(
-                SessionOverviewWording.text(for: waiting), font: font, color: .labelColor
-            )
+        for highlight in highlights { add(block(highlight)) }
+        // The last answer is in the list right below.
+        let answerBefore = overview.chapters.last?.exchanges.dropLast().last?.outcome
+        if let status = overview.statusBefore, status != answerBefore {
+            add(OverviewTextRow([
+                OverviewRowStyle.text("Before this", font: OverviewRowStyle.detailFont, color: .secondaryLabelColor),
+                body(status, color: .secondaryLabelColor),
+            ], insets: .init(top: 2, left: 0, bottom: 8, right: 0), spacing: 2))
         }
-        return OverviewSummaryRowView(
-            caption: SessionOverviewWording.stateName(.waiting, waiting: waiting),
-            captionColor: SessionOverviewWording.stateColor(.waiting),
-            detail: nil,
-            text: text
-        )
     }
 
-    private func earlierRow(_ recap: SessionOverview.EarlierRecap) -> NSView {
-        let detail = switch recap.exchangesBefore {
-        case 0: "Recap · \(SessionOverviewWording.time(recap.createdAt))"
-        case 1: "1 prompt earlier"
-        default: "\(recap.exchangesBefore) prompts earlier"
-        }
-        return OverviewSummaryRowView(
-            caption: "Before this", detail: detail,
-            text: OverviewRowStyle.text(
-                recap.parts.text, font: OverviewRowStyle.bodyFont, color: .secondaryLabelColor
-            )
-        )
-    }
-
-    private func lead(_ first: String, rest: String) -> NSAttributedString {
-        let text = NSMutableAttributedString(attributedString: OverviewRowStyle.text(
-            first, font: OverviewRowStyle.leadFont, color: .labelColor
+    private func block(_ highlight: OverviewHighlight) -> NSView {
+        let color = highlight.state.map(SessionOverviewWording.stateColor) ?? .secondaryLabelColor
+        let caption = NSMutableAttributedString(attributedString: OverviewRowStyle.text(
+            highlight.caption, font: OverviewRowStyle.captionFont, color: color
         ))
-        if !rest.isEmpty {
-            text.append(OverviewRowStyle.text(
-                " \(rest)", font: .systemFont(ofSize: 13.5), color: .secondaryLabelColor
+        if let detail = highlight.captionDetail {
+            caption.append(OverviewRowStyle.text(
+                "  \(detail)", font: OverviewRowStyle.detailFont, color: .secondaryLabelColor
             ))
         }
-        return text
+        var texts: [NSAttributedString] = [caption]
+        let lines = [highlight.text].filter { !$0.isEmpty } + highlight.items.map { "• \($0)" }
+        if !lines.isEmpty {
+            texts.append(OverviewRowStyle.text(
+                lines.joined(separator: "\n"), font: OverviewRowStyle.strongFont, color: .labelColor
+            ))
+        }
+        texts += [highlight.aside, highlight.latest].compactMap(\.self).map { body($0, color: .secondaryLabelColor) }
+        return OverviewTextRow(
+            texts, insets: .init(top: 0, left: 0, bottom: 10, right: 0), spacing: 3, blockColor: color
+        )
     }
 
-    private func flowHeader(for overview: SessionOverview) -> NSView {
-        let prompts = overview.exchangeCount
-        let days = overview.days.count
+    private func body(_ text: String, color: NSColor = .labelColor) -> NSAttributedString {
+        OverviewRowStyle.text(text, font: OverviewRowStyle.bodyFont, color: color)
+    }
+
+    private func addSectionTitle(_ title: String, detail: String) {
         let text = NSMutableAttributedString(attributedString: OverviewRowStyle.text(
-            "Flow", font: OverviewRowStyle.captionFont, color: .secondaryLabelColor, wraps: false
+            title, font: .systemFont(ofSize: 13.5, weight: .semibold), color: .labelColor
         ))
         text.append(OverviewRowStyle.text(
-            "   \(prompts) \(prompts == 1 ? "prompt" : "prompts") · \(days) \(days == 1 ? "day" : "days")",
-            font: OverviewRowStyle.detailFont, color: .secondaryLabelColor, wraps: false
+            "   \(detail)", font: OverviewRowStyle.detailFont, color: .secondaryLabelColor
         ))
-        let label = OverviewRowStyle.label(text, lines: 1)
-        let row = NSView()
-        row.translatesAutoresizingMaskIntoConstraints = false
-        row.addSubview(label)
-        NSLayoutConstraint.activate([
-            label.topAnchor.constraint(equalTo: row.topAnchor, constant: 16),
-            label.bottomAnchor.constraint(equalTo: row.bottomAnchor, constant: -5),
-            label.leadingAnchor.constraint(equalTo: row.leadingAnchor),
-            label.trailingAnchor.constraint(lessThanOrEqualTo: row.trailingAnchor),
-        ])
-        return row
+        add(OverviewTextRow([text], insets: .init(top: 22, left: 0, bottom: 4, right: 0)))
+    }
+
+    // MARK: How it got there
+
+    private func addCurrentPrompts(of overview: SessionOverview) {
+        guard let current = overview.chapters.last else { return }
+        addSectionTitle("Now", detail: SessionOverviewWording.amount(of: current))
+        let hidden = current.exchanges.count - Self.currentPromptLimit
+        let showsAll = showsAllCurrentPrompts || hidden <= 1
+        let count = showsAll ? current.exchanges.count : Self.currentPromptLimit
+        addPrompts(current.exchanges.suffix(count), under: Date(), of: overview)
+        if !showsAll {
+            let more = OverviewMoreRowView(count: hidden)
+            more.onClick = { [weak self] in self?.rerender { self?.showsAllCurrentPrompts = true } }
+            add(more)
+        }
+    }
+
+    private func addChapters(of overview: SessionOverview) {
+        let list = ChapterList(overview, limit: Self.chapterLimit, showsAll: showsAllChapters)
+        guard !list.rows.isEmpty else { return }
+        let prompts = overview.exchangeCount - (overview.chapters.last?.exchanges.count ?? 0)
+        addSectionTitle("Earlier", detail: SessionOverviewWording.count(prompts, "prompt"))
+        for row in list.rows {
+            let isExpanded = openedChapters.contains(row.id)
+            let view = OverviewChapterRowView(row: row, isExpanded: isExpanded)
+            view.onClick = { [weak self] in
+                self?.rerender { self?.openedChapters.formSymmetricDifference([row.id]) }
+            }
+            // Days stand apart, so the eye finds one without reading.
+            if row.day != nil, let above = stack.arrangedSubviews.last { stack.setCustomSpacing(8, after: above) }
+            add(view)
+            guard isExpanded else { continue }
+            if let status = row.chapter.status {
+                add(OverviewTextRow(
+                    [body(status, color: .secondaryLabelColor)],
+                    insets: .init(top: 0, left: OverviewEntryRow.textLeading, bottom: 6, right: 6)
+                ))
+            }
+            addPrompts(row.chapter.exchanges[...], under: row.chapter.lastAskedAt, of: overview)
+        }
+        if list.hiddenCount > 0 {
+            let more = OverviewMoreRowView(count: list.hiddenCount)
+            more.onClick = { [weak self] in self?.rerender { self?.showsAllChapters = true } }
+            add(more)
+        }
+    }
+
+    /// - Parameter shown: a date of the day the prompts stand under.
+    private func addPrompts(
+        _ exchanges: ArraySlice<SessionOverview.Exchange>, under shown: Date, of overview: SessionOverview
+    ) {
+        let times = SessionOverviewWording.times(newestFirst: exchanges.reversed().map(\.askedAt), under: shown)
+        for (exchange, time) in zip(exchanges.reversed(), times) {
+            let isPending = overview.now == .working && exchange == overview.lastAsk
+            let row = OverviewExchangeRowView(exchange: exchange, time: time, pending: isPending ? (
+                SessionOverviewWording.stateName(overview.state, waiting: overview.waiting),
+                SessionOverviewWording.stateColor(overview.state)
+            ) : nil, isQuoted: isPending && overview.waiting == nil)
+            row.onClick = { [weak self] in self?.open(exchange) }
+            add(row)
+        }
     }
 }
 

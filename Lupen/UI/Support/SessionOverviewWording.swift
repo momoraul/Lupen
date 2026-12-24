@@ -62,16 +62,30 @@ enum SessionOverviewWording {
     // MARK: - One line of context
 
     /// What to know first: the question while it waits, the ask while it
-    /// works, where it stands otherwise.
+    /// works, what the session is about otherwise.
     static func contextLine(for entry: OpenSessionBoard.Entry) -> String {
         guard let overview = entry.overview else { return "Not indexed yet" }
         if let waiting = overview.waiting { return text(for: waiting) }
         switch overview.now {
-        case .working: return overview.lastAsk.ask
-        case .recap(let recap, _): return recap.text
-        case .reply(let text): return text
         case .stopped(let reason): return summary(of: reason)
+        case .working where !OverviewText.isShortReply(overview.lastAsk.ask):
+            return OverviewText.withoutImageMarks(overview.lastAsk.ask)
+        case .working, .recap, .reply: return overview.subject
         }
+    }
+
+    /// The question a reply such as "ok" answers, marked as in `Turns`.
+    static func repliesTo(_ exchange: SessionOverview.Exchange) -> String? {
+        exchange.repliesTo.map { "↪ “\($0)”" }
+    }
+
+    static func count(_ count: Int, _ noun: String) -> String { "\(count) \(noun)\(count == 1 ? "" : "s")" }
+
+    /// `3 prompts · 2 commits`
+    static func amount(of chapter: SessionOverview.Chapter) -> String {
+        let commits = chapter.commits.count
+        return ([count(chapter.exchanges.count, "prompt")] + (commits > 0 ? [count(commits, "commit")] : []))
+            .joined(separator: " · ")
     }
 
     static func text(for waiting: SessionOverview.Waiting) -> String {
@@ -106,6 +120,15 @@ enum SessionOverviewWording {
             : dayAndClock.string(from: date)
     }
 
+    /// Clock times for a list that runs back in time, with the day wherever it
+    /// changes.
+    /// - Parameter shown: a date of the day that the list stands under.
+    static func times(newestFirst dates: [Date], under shown: Date) -> [String] {
+        zip(dates, [shown] + dates).map { date, above in
+            (Calendar.current.isDate(date, inSameDayAs: above) ? clock : dayAndClock).string(from: date)
+        }
+    }
+
     static func dayName(_ date: Date, calendar: Calendar = .current) -> String {
         if calendar.isDateInToday(date) { return "Today" }
         if calendar.isDateInYesterday(date) { return "Yesterday" }
@@ -113,8 +136,7 @@ enum SessionOverviewWording {
     }
 
     static let clock = formatter("HH:mm")
-    static let day = formatter("MM/dd EEE")
-    static let shortDay = formatter("MM/dd")
+    private static let day = formatter("MM/dd")
     private static let dayAndClock = formatter("MM/dd HH:mm")
 
     private static func formatter(_ format: String) -> DateFormatter {

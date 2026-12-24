@@ -18,6 +18,8 @@ actor RecapReader {
         var fileNumber: Int?
         var offset: UInt64 = 0
         var recaps: [Recap] = []
+        /// Where the session was opened.
+        var startFolder: String?
     }
 
     private var progressByPath: [String: Progress] = [:]
@@ -41,6 +43,12 @@ actor RecapReader {
         return progress.recaps
     }
 
+    /// The folders the session has worked in, as of the last `recaps(in:)`.
+    func folders(in url: URL) -> Set<String> {
+        guard let progress = progressByPath[url.path] else { return [] }
+        return Set((progress.recaps.map(\.folder) + [progress.startFolder]).compactMap(\.self))
+    }
+
     // MARK: - Scanning
 
     private static let chunkSize = 1 << 22
@@ -62,6 +70,7 @@ actor RecapReader {
                 }
                 pending.append(chunk[chunk.startIndex...lastNewline])
                 progress.recaps.append(contentsOf: Self.recaps(in: pending))
+                if progress.startFolder == nil { progress.startFolder = Self.folder(in: pending) }
                 progress.offset += UInt64(pending.count)
                 pending = Data(chunk[(lastNewline + 1)...])
             }
@@ -86,7 +95,20 @@ actor RecapReader {
         return found
     }
 
+    private static let folderMarker = Data(#""cwd":""#.utf8)
+
+    private static func folder(in lines: Data) -> String? {
+        guard let hit = lines.range(of: folderMarker) else { return nil }
+        let start = lines[..<hit.lowerBound].lastIndex(of: newline).map { $0 + 1 } ?? lines.startIndex
+        let end = lines[hit.upperBound...].firstIndex(of: newline) ?? lines.endIndex
+        return try? JSONDecoder().decode(Place.self, from: lines[start..<end]).cwd
+    }
+
     // MARK: - Decoding
+
+    private struct Place: Decodable {
+        let cwd: String?
+    }
 
     private struct Line: Decodable {
         let type: String?
@@ -94,6 +116,7 @@ actor RecapReader {
         let content: String?
         let timestamp: String?
         let isSidechain: Bool?
+        let cwd: String?
     }
 
     private static func recap(from line: Data) -> Recap? {
@@ -107,6 +130,6 @@ actor RecapReader {
         let text = content.replacingOccurrences(
             of: #"\s*\((?:turn off recaps|disable recaps)[^)]*\)\s*$"#, with: "", options: .regularExpression
         ).trimmingCharacters(in: .whitespacesAndNewlines)
-        return text.isEmpty ? nil : Recap(text: text, createdAt: createdAt)
+        return text.isEmpty ? nil : Recap(text: text, createdAt: createdAt, folder: decoded.cwd)
     }
 }

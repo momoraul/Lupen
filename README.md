@@ -141,7 +141,7 @@ every price checked against the raw tokens, without anything leaving my Mac.
 
 Lupen reads local session files on your Mac:
 
-- Claude Code: `~/.claude/projects/**/*.jsonl`, and `~/.claude/sessions/*.json` for which sessions are open (plus `.git/HEAD` in their folders if you turn on branches)
+- Claude Code: `~/.claude/projects/**/*.jsonl`, and `~/.claude/sessions/*.json` for which sessions are open (plus `.git/logs/HEAD` in the folders they worked in for commit titles, and `.git/HEAD` if you turn on branches)
 - Codex: `$CODEX_HOME/sessions/**/rollout-*.jsonl` or `~/.codex/sessions/**/rollout-*.jsonl`
 
 It makes **zero network requests**. No telemetry, no analytics, no cloud sync.

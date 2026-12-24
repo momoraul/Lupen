@@ -16,11 +16,12 @@ protocol OverviewWrappingRow: NSView {
 
 @MainActor
 enum OverviewRowStyle {
+    /// Three sizes: the heading, what is read, and what names it.
+    static let headingFont: NSFont = .systemFont(ofSize: 20, weight: .semibold)
+    static let bodyFont: NSFont = .systemFont(ofSize: 13.5)
+    static let strongFont: NSFont = .systemFont(ofSize: 13.5, weight: .medium)
     static let captionFont: NSFont = .systemFont(ofSize: 11, weight: .semibold)
-    static let detailFont: NSFont = .systemFont(ofSize: 11)
-    static let bodyFont: NSFont = .systemFont(ofSize: 13)
-    static let leadFont: NSFont = .systemFont(ofSize: 13.5, weight: .semibold)
-    static let flowFont: NSFont = .systemFont(ofSize: 12.5)
+    static let detailFont: NSFont = .monospacedDigitSystemFont(ofSize: 11, weight: .regular)
 
     static func label(_ text: NSAttributedString, lines: Int = 0) -> NSTextField {
         let label = NSTextField(labelWithAttributedString: text)
@@ -37,7 +38,7 @@ enum OverviewRowStyle {
         let paragraph = NSMutableParagraphStyle()
         paragraph.lineBreakMode = wraps ? .byWordWrapping : .byTruncatingTail
         paragraph.lineBreakStrategy = .hangulWordPriority
-        paragraph.lineSpacing = wraps ? 1.5 : 0
+        paragraph.lineSpacing = wraps ? 2 : 0
         let text = NSMutableAttributedString(attributedString: InlineImageSymbol.promotingImageGlyphs(
             string, font: font, color: color, attachmentColor: InlineImageSymbol.defaultDimTint
         ))
@@ -45,75 +46,99 @@ enum OverviewRowStyle {
         return text
     }
 
-    /// `ok ↪ the question it answers`
-    static func ask(_ exchange: SessionOverview.Exchange, font: NSFont) -> NSAttributedString {
+    static func symbol(_ name: String) -> NSAttributedString {
+        let attachment = NSTextAttachment()
+        attachment.image = NSImage(systemSymbolName: name, accessibilityDescription: nil)?
+            .withSymbolConfiguration(
+                .init(pointSize: 9, weight: .semibold).applying(.init(hierarchicalColor: .tertiaryLabelColor))
+            )
+        return NSAttributedString(attachment: attachment)
+    }
+
+    /// `ok ↪ “the question it answers”`
+    @MainActor static func ask(_ exchange: SessionOverview.Exchange, font: NSFont) -> NSAttributedString {
         let result = NSMutableAttributedString(
             attributedString: text(exchange.ask, font: font, color: .labelColor)
         )
-        if let question = exchange.repliesTo {
-            result.append(text(" ↪ \(question)", font: font, color: .tertiaryLabelColor))
+        if let question = SessionOverviewWording.repliesTo(exchange) {
+            result.append(text(" \(question)", font: font, color: .secondaryLabelColor))
         }
         return result
     }
 }
 
-// MARK: - Summary row
+// MARK: - Text
 
-/// `Now | Recap · 14:00` on the left, the text on the right.
-final class OverviewSummaryRowView: NSView, OverviewWrappingRow {
-    private static let captionWidth: CGFloat = 126
-    private static let gap: CGFloat = 12
+/// Texts under one another, in a tinted block when they are the thing to look
+/// at first.
+final class OverviewTextRow: NSView, OverviewWrappingRow {
+    private static let blockPadding = NSEdgeInsets(top: 8, left: 14, bottom: 9, right: 12)
 
-    private let textLabel: NSTextField
+    private let labels: [NSTextField]
+    private let insets: NSEdgeInsets
+    private let blockColor: NSColor?
 
-    init(caption: String, captionColor: NSColor = .secondaryLabelColor, detail: String?, text: NSAttributedString) {
-        textLabel = OverviewRowStyle.label(text)
+    /// - Parameters:
+    ///   - firstTextLines: 0 for as many as it takes.
+    ///   - insets: outside the block.
+    init(
+        _ texts: [NSAttributedString], firstTextLines: Int = 0, insets: NSEdgeInsets, spacing: CGFloat = 4,
+        blockColor: NSColor? = nil
+    ) {
+        labels = texts.enumerated().map { OverviewRowStyle.label($1, lines: $0 == 0 ? firstTextLines : 0) }
+        self.insets = insets
+        self.blockColor = blockColor
         super.init(frame: .zero)
         translatesAutoresizingMaskIntoConstraints = false
-
-        // Keeps fonts and colors when a click turns the label into an editor.
-        textLabel.allowsEditingTextAttributes = true
-        textLabel.isSelectable = true
-
-        let captionStack = NSStackView(views: [OverviewRowStyle.label(OverviewRowStyle.text(
-            caption, font: OverviewRowStyle.captionFont, color: captionColor
-        ))])
-        captionStack.orientation = .vertical
-        captionStack.alignment = .leading
-        captionStack.spacing = 1
-        captionStack.translatesAutoresizingMaskIntoConstraints = false
-        if let detail {
-            captionStack.addArrangedSubview(OverviewRowStyle.label(OverviewRowStyle.text(
-                detail, font: OverviewRowStyle.detailFont, color: .secondaryLabelColor
-            )))
-        }
-        for label in captionStack.arrangedSubviews.compactMap({ $0 as? NSTextField }) {
-            label.preferredMaxLayoutWidth = Self.captionWidth
+        for label in labels {
+            // Keeps fonts and colors when a click turns the label into an editor.
+            label.allowsEditingTextAttributes = true
+            label.isSelectable = true
         }
 
-        addSubview(captionStack)
-        addSubview(textLabel)
+        let stack = NSStackView(views: labels)
+        stack.orientation = .vertical
+        stack.alignment = .leading
+        stack.spacing = spacing
+        stack.translatesAutoresizingMaskIntoConstraints = false
+        addSubview(stack)
+        let padding = padding
         NSLayoutConstraint.activate([
-            captionStack.topAnchor.constraint(equalTo: topAnchor, constant: 6),
-            captionStack.leadingAnchor.constraint(equalTo: leadingAnchor),
-            captionStack.widthAnchor.constraint(equalToConstant: Self.captionWidth),
-            captionStack.bottomAnchor.constraint(lessThanOrEqualTo: bottomAnchor, constant: -5),
-
-            textLabel.topAnchor.constraint(equalTo: topAnchor, constant: 5),
-            textLabel.leadingAnchor.constraint(equalTo: captionStack.trailingAnchor, constant: Self.gap),
-            textLabel.trailingAnchor.constraint(lessThanOrEqualTo: trailingAnchor),
-            textLabel.bottomAnchor.constraint(lessThanOrEqualTo: bottomAnchor, constant: -5),
+            stack.topAnchor.constraint(equalTo: topAnchor, constant: padding.top),
+            stack.leadingAnchor.constraint(equalTo: leadingAnchor, constant: padding.left),
+            stack.trailingAnchor.constraint(lessThanOrEqualTo: trailingAnchor, constant: -padding.right),
+            stack.bottomAnchor.constraint(equalTo: bottomAnchor, constant: -padding.bottom),
         ])
-        let hugsContent = heightAnchor.constraint(equalToConstant: 0)
-        hugsContent.priority = .fittingSizeCompression
-        hugsContent.isActive = true
     }
 
     @available(*, unavailable)
     required init?(coder: NSCoder) { fatalError() }
 
+    private var padding: NSEdgeInsets {
+        guard blockColor != nil else { return insets }
+        let block = Self.blockPadding
+        return NSEdgeInsets(
+            top: insets.top + block.top, left: insets.left + block.left,
+            bottom: insets.bottom + block.bottom, right: insets.right + block.right
+        )
+    }
+
     func fit(width: CGFloat) {
-        textLabel.preferredMaxLayoutWidth = max(80, width - Self.captionWidth - Self.gap)
+        for label in labels { label.preferredMaxLayoutWidth = max(80, width - padding.left - padding.right) }
+    }
+
+    override func draw(_ dirtyRect: NSRect) {
+        guard let blockColor else { return }
+        let block = NSRect(
+            x: insets.left, y: insets.bottom,
+            width: bounds.width - insets.left - insets.right,
+            height: bounds.height - insets.top - insets.bottom
+        )
+        NSBezierPath(roundedRect: block, xRadius: 7, yRadius: 7).addClip()
+        blockColor.withAlphaComponent(0.1).setFill()
+        block.fill()
+        blockColor.setFill()
+        NSRect(x: block.minX, y: block.minY, width: 3.5, height: block.height).fill()
     }
 }
 
@@ -189,134 +214,139 @@ class OverviewClickableRow: NSView {
     }
 }
 
-/// `▸ 12/23 Wed   headline   11`
-final class OverviewDayHeaderView: OverviewClickableRow {
+/// A time or a day on the left, what it is about, and a detail on the right.
+class OverviewEntryRow: OverviewClickableRow, OverviewWrappingRow {
+    /// Wide enough for "Yesterday", and the same for every row so that all
+    /// texts start at one edge.
+    static let textLeading: CGFloat = 84
+    private static let inset: CGFloat = 6
+    private static let gap: CGFloat = 12
 
-    init(day: SessionOverview.Day, isExpanded: Bool) {
+    private let labels: [NSTextField]
+    private let trailing: NSView?
+
+    init(leading: String, texts: [(NSAttributedString, lines: Int)], trailing: NSView? = nil) {
+        labels = texts.map { OverviewRowStyle.label($0.0, lines: $0.lines) }
+        self.trailing = trailing
         super.init(frame: .zero)
 
-        let line = NSBox()
-        line.boxType = .separator
-        line.translatesAutoresizingMaskIntoConstraints = false
-
-        let chevron = NSImageView()
-        chevron.image = NSImage(
-            systemSymbolName: isExpanded ? "chevron.down" : "chevron.right", accessibilityDescription: nil
-        )?.withSymbolConfiguration(.init(pointSize: 9, weight: .semibold))
-        chevron.contentTintColor = .secondaryLabelColor
-        chevron.translatesAutoresizingMaskIntoConstraints = false
-
-        let dateText = SessionOverviewWording.day.string(from: day.date)
-        let date = OverviewRowStyle.label(OverviewRowStyle.text(
-            dateText, font: .monospacedDigitSystemFont(ofSize: 13, weight: .semibold), color: .labelColor, wraps: false
+        let leadingLabel = OverviewRowStyle.label(OverviewRowStyle.text(
+            leading, font: OverviewRowStyle.detailFont, color: .secondaryLabelColor, wraps: false
         ), lines: 1)
-        date.setContentCompressionResistancePriority(.required, for: .horizontal)
-        date.setContentHuggingPriority(.required, for: .horizontal)
-
-        let headline = OverviewRowStyle.label(OverviewRowStyle.text(
-            day.headline, font: OverviewRowStyle.bodyFont, color: .secondaryLabelColor, wraps: false
-        ), lines: 1)
-        headline.setContentHuggingPriority(.defaultLow, for: .horizontal)
-
-        let count = OverviewRowStyle.label(OverviewRowStyle.text(
-            "\(day.exchanges.count)", font: .monospacedDigitSystemFont(ofSize: 11, weight: .regular),
-            color: .secondaryLabelColor, wraps: false
-        ), lines: 1)
-        count.setContentCompressionResistancePriority(.required, for: .horizontal)
-        count.setContentHuggingPriority(.required, for: .horizontal)
-
-        for view in [line, chevron, date, headline, count] { addSubview(view) }
-        NSLayoutConstraint.activate([
-            line.topAnchor.constraint(equalTo: topAnchor),
-            line.leadingAnchor.constraint(equalTo: leadingAnchor),
-            line.trailingAnchor.constraint(equalTo: trailingAnchor),
-
-            chevron.leadingAnchor.constraint(equalTo: leadingAnchor, constant: 4),
-            chevron.centerYAnchor.constraint(equalTo: date.centerYAnchor),
-            chevron.widthAnchor.constraint(equalToConstant: 12),
-
-            date.topAnchor.constraint(equalTo: topAnchor, constant: 7),
-            date.bottomAnchor.constraint(equalTo: bottomAnchor, constant: -7),
-            date.leadingAnchor.constraint(equalTo: chevron.trailingAnchor, constant: 6),
-            date.widthAnchor.constraint(greaterThanOrEqualToConstant: 62),
-
-            headline.leadingAnchor.constraint(equalTo: date.trailingAnchor, constant: 8),
-            headline.firstBaselineAnchor.constraint(equalTo: date.firstBaselineAnchor),
-            headline.trailingAnchor.constraint(lessThanOrEqualTo: count.leadingAnchor, constant: -8),
-
-            count.trailingAnchor.constraint(equalTo: trailingAnchor, constant: -4),
-            count.firstBaselineAnchor.constraint(equalTo: date.firstBaselineAnchor),
-        ])
-
-        setAccessibilityRole(.disclosureTriangle)
-        setAccessibilityLabel("\(dateText), \(day.exchanges.count) prompts, \(day.headline)")
-        setAccessibilityExpanded(isExpanded)
-        toolTip = day.headline
-    }
-}
-
-/// `23:17 | what was asked | what came of it`
-final class OverviewExchangeRowView: OverviewClickableRow, OverviewWrappingRow {
-    private static let leading: CGFloat = 22
-    private static let timeWidth: CGFloat = 38
-    private static let gap: CGFloat = 10
-    private static let trailing: CGFloat = 4
-    private static let outcomeShare: CGFloat = 1.15
-
-    private let askLabel: NSTextField
-    private let outcomeLabel: NSTextField
-
-    /// - Parameter pending: state of an exchange that has no outcome yet.
-    init(exchange: SessionOverview.Exchange, pending: (text: String, color: NSColor)?) {
-        let outcome = pending?.text ?? exchange.outcome ?? "No answer"
-        askLabel = OverviewRowStyle.label(
-            OverviewRowStyle.ask(exchange, font: OverviewRowStyle.flowFont), lines: 2
-        )
-        outcomeLabel = OverviewRowStyle.label(OverviewRowStyle.text(
-            outcome,
-            font: OverviewRowStyle.flowFont,
-            color: pending?.color ?? .secondaryLabelColor
-        ), lines: 2)
-        super.init(frame: .zero)
-
-        let time = SessionOverviewWording.clock.string(from: exchange.askedAt)
-        let timeLabel = OverviewRowStyle.label(OverviewRowStyle.text(
-            time, font: .monospacedDigitSystemFont(ofSize: 12, weight: .regular),
-            color: .secondaryLabelColor, wraps: false
-        ), lines: 1)
-
-        for view in [timeLabel, askLabel, outcomeLabel] { addSubview(view) }
-        let columnRatio = outcomeLabel.widthAnchor.constraint(
-            equalTo: askLabel.widthAnchor, multiplier: Self.outcomeShare
-        )
-        NSLayoutConstraint.activate([
-            timeLabel.topAnchor.constraint(equalTo: topAnchor, constant: 5),
-            timeLabel.leadingAnchor.constraint(equalTo: leadingAnchor, constant: Self.leading),
-            timeLabel.widthAnchor.constraint(equalToConstant: Self.timeWidth),
-
-            askLabel.topAnchor.constraint(equalTo: topAnchor, constant: 5),
-            askLabel.leadingAnchor.constraint(equalTo: timeLabel.trailingAnchor, constant: Self.gap),
-            askLabel.bottomAnchor.constraint(lessThanOrEqualTo: bottomAnchor, constant: -5),
-
-            outcomeLabel.topAnchor.constraint(equalTo: topAnchor, constant: 5),
-            outcomeLabel.leadingAnchor.constraint(equalTo: askLabel.trailingAnchor, constant: Self.gap),
-            outcomeLabel.trailingAnchor.constraint(equalTo: trailingAnchor, constant: -Self.trailing),
-            outcomeLabel.bottomAnchor.constraint(lessThanOrEqualTo: bottomAnchor, constant: -5),
-            columnRatio,
-        ])
-        let hugsContent = heightAnchor.constraint(equalToConstant: 0)
-        hugsContent.priority = .fittingSizeCompression
-        hugsContent.isActive = true
-
-        setAccessibilityLabel("\(time), \(exchange.ask), \(outcome)")
-        setAccessibilityHelp("Shows this turn in Turns")
-        toolTip = "\(exchange.ask)\n→ \(outcome)"
+        let stack = NSStackView(views: labels)
+        stack.orientation = .vertical
+        stack.alignment = .leading
+        stack.spacing = 2
+        stack.translatesAutoresizingMaskIntoConstraints = false
+        addSubview(leadingLabel)
+        addSubview(stack)
+        var constraints = [
+            leadingLabel.leadingAnchor.constraint(equalTo: leadingAnchor, constant: Self.inset),
+            leadingLabel.widthAnchor.constraint(equalToConstant: Self.textLeading - 2 * Self.inset),
+            stack.topAnchor.constraint(equalTo: topAnchor, constant: 5),
+            stack.bottomAnchor.constraint(equalTo: bottomAnchor, constant: -5),
+            stack.leadingAnchor.constraint(equalTo: leadingAnchor, constant: Self.textLeading),
+            stack.trailingAnchor.constraint(
+                lessThanOrEqualTo: trailing?.leadingAnchor ?? trailingAnchor,
+                constant: trailing == nil ? -Self.inset : -Self.gap
+            ),
+        ]
+        if let first = labels.first {
+            constraints.append(leadingLabel.firstBaselineAnchor.constraint(equalTo: first.firstBaselineAnchor))
+        }
+        if let trailing, let first = labels.first {
+            trailing.translatesAutoresizingMaskIntoConstraints = false
+            addSubview(trailing)
+            constraints += [
+                trailing.trailingAnchor.constraint(equalTo: trailingAnchor, constant: -Self.inset),
+                trailing.firstBaselineAnchor.constraint(equalTo: first.firstBaselineAnchor),
+            ]
+        }
+        NSLayoutConstraint.activate(constraints)
     }
 
     func fit(width: CGFloat) {
-        let columns = max(120, width - Self.leading - Self.timeWidth - Self.trailing - 2 * Self.gap)
-        let askWidth = (columns / (1 + Self.outcomeShare)).rounded(.down)
-        askLabel.preferredMaxLayoutWidth = askWidth
-        outcomeLabel.preferredMaxLayoutWidth = (columns - askWidth).rounded(.down)
+        let trailingWidth = trailing.map { $0.fittingSize.width + Self.gap } ?? 0
+        for label in labels {
+            label.preferredMaxLayoutWidth = max(80, width - Self.textLeading - trailingWidth - Self.inset)
+        }
+    }
+}
+
+/// `Yesterday | what the work was about | 3 commits ›`
+final class OverviewChapterRowView: OverviewEntryRow {
+
+    init(row: ChapterList.Row, isExpanded: Bool) {
+        let subject = row.chapter.subject
+        let commits = row.chapter.commits.isEmpty
+            ? "" : SessionOverviewWording.count(row.chapter.commits.count, "commit")
+        let trailing = NSMutableAttributedString(attributedString: OverviewRowStyle.text(
+            commits.isEmpty ? "" : "\(commits)  ",
+            font: OverviewRowStyle.detailFont, color: .secondaryLabelColor, wraps: false
+        ))
+        trailing.append(OverviewRowStyle.symbol(isExpanded ? "chevron.down" : "chevron.right"))
+        let trailingLabel = OverviewRowStyle.label(trailing, lines: 1)
+        trailingLabel.setContentCompressionResistancePriority(.required, for: .horizontal)
+        trailingLabel.setContentHuggingPriority(.required, for: .horizontal)
+        super.init(
+            leading: row.day.map { SessionOverviewWording.dayName($0) } ?? "",
+            texts: [(OverviewRowStyle.text(
+                subject,
+                font: isExpanded ? .systemFont(ofSize: 13.5, weight: .semibold) : OverviewRowStyle.bodyFont,
+                color: .labelColor
+            ), isExpanded ? 0 : 2)],
+            trailing: trailingLabel
+        )
+        setAccessibilityRole(.disclosureTriangle)
+        let day = SessionOverviewWording.dayName(row.chapter.lastAskedAt)
+        setAccessibilityLabel([day, subject, commits].filter { !$0.isEmpty }.joined(separator: ", "))
+        setAccessibilityExpanded(isExpanded)
+    }
+}
+
+/// `23:17 | what was asked, and below it what was answered and committed`
+final class OverviewExchangeRowView: OverviewEntryRow {
+    private static let commitLimit = 10
+
+    /// - Parameters:
+    ///   - pending: state of an exchange that has no outcome yet.
+    ///   - isQuoted: the ask is already on screen in full.
+    init(
+        exchange: SessionOverview.Exchange, time: String, pending: (text: String, color: NSColor)?, isQuoted: Bool
+    ) {
+        let outcome = pending?.text ?? exchange.outcome ?? "No answer"
+        var texts = [
+            (OverviewRowStyle.ask(exchange, font: .systemFont(ofSize: 13)), lines: isQuoted ? 1 : 2),
+            (OverviewRowStyle.text(
+                pending == nil ? "→ \(outcome)" : outcome,
+                font: .systemFont(ofSize: 13), color: pending?.color ?? .secondaryLabelColor
+            ), lines: 2),
+        ]
+        let commits = exchange.commits.reversed()
+        if !commits.isEmpty {
+            let count = SessionOverviewWording.count(commits.count, "commit")
+            texts.append((OverviewRowStyle.text(
+                count, font: OverviewRowStyle.captionFont, color: .secondaryLabelColor
+            ), lines: 1))
+            texts += commits.prefix(Self.commitLimit).map {
+                (OverviewRowStyle.text("• \($0.title)", font: .systemFont(ofSize: 13), color: .labelColor), lines: 1)
+            }
+        }
+        super.init(leading: time, texts: texts)
+        let titles = commits.map(\.title)
+        setAccessibilityLabel(([time, exchange.ask, outcome] + titles).joined(separator: ", "))
+        setAccessibilityHelp("Shows this turn in Turns")
+        toolTip = (["\(exchange.ask)\n→ \(outcome)"] + titles.map { "• \($0)" }).joined(separator: "\n")
+    }
+}
+
+/// `12 more`
+final class OverviewMoreRowView: OverviewEntryRow {
+
+    init(count: Int) {
+        super.init(leading: "", texts: [(OverviewRowStyle.text(
+            "\(count) more", font: .systemFont(ofSize: 12), color: .secondaryLabelColor, wraps: false
+        ), 1)])
+        setAccessibilityLabel("Show \(count) more")
     }
 }

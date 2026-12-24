@@ -621,7 +621,7 @@ private struct FloatingSessionRow: View {
                     .padding(.trailing, 7)
                     .padding(.bottom, 4)
             } else if model.level == .detail, !isExpanded {
-                FloatingSessionFacts(entry: entry, isCompact: true)
+                FloatingSessionFacts(entry: entry)
                     .padding(.leading, 28)
                     .padding(.trailing, 9)
                     .padding(.bottom, 4)

@@ -47,6 +47,28 @@ enum OverviewText {
         ShortPromptContextResolver.isShort(ask) || firstMatch(of: shortReply, in: ask) != nil
     }
 
+    /// What an ask is about.
+    static func subject(of ask: String) -> String { lead(of: ask).text }
+
+    /// An ask as a first sentence that says something and what follows it.
+    static func lead(of ask: String) -> (text: String, rest: String?) {
+        let text = withoutImageMarks(ask), sentences = splitSentences(text)
+        guard let end = sentences.firstIndex(where: { $0.count > 12 }), end + 1 < sentences.count
+        else { return (text, nil) }
+        return (sentences[...end].joined(separator: " "), sentences[(end + 1)...].joined(separator: " "))
+    }
+
+    static func withoutImageMarks(_ ask: String) -> String {
+        let text = replace(imageMark, in: ask, with: "").trimmingCharacters(in: .whitespaces)
+        return text.isEmpty ? ask : text
+    }
+
+    /// Not for "iOS".
+    static func sentenceCased(_ text: String) -> String {
+        guard text.prefix(while: \.isLetter).allSatisfy(\.isLowercase) else { return text }
+        return text.prefix(1).uppercased() + text.dropFirst()
+    }
+
     // MARK: - Answers
 
     /// Plain sentences of an answer, in order. Tables, code and headings are
@@ -151,8 +173,9 @@ enum OverviewText {
         #"^(?:<(?:task-notification|agent-message|teammate-message|system-reminder|artifact-content|command-|local-command|bash-|user-prompt|environment_context|user_instructions|recommended_plugins|skill|subagent|turn_aborted|external_codex_apps|INSTRUCTIONS|scheduled-task|create-pr-command)|\[(?:SYSTEM|Request interrupted|Image: original|Earlier usage|Usage limit reached)|\(Re-invocation of /|Skill /\S+ (?:was loaded earlier|is already loaded)|Continue from where you left off\.|Your claude\.ai usage limit has reset|Stop hook feedback:|A session-scoped Stop hook|Caveat:|Another Claude session|Base directory for this skill:|The following is the Codex agent history|# AGENTS\.md instructions)"#
     )
     private static let pastedContent = pattern(#"<pasted_content[^>]*>[\s\S]*?(?:</pasted_content[^>]*>|$)"#)
+    private static let imageMark = pattern(#"(?:\[Image[^\]]*\]|🖼\x{FE0F}?)\s*"#)
     private static let shortReply = pattern(
-        #"^(?:ok|okay|ㅇㅋ|응.{0,12}|네.{0,8}|승인.{0,6}|진행.{0,8}|계속.{0,8}|실행.{0,8}|커밋.{0,8}|(?:이렇게|그대로|둘다) 진행.{0,6}|(?:모두 )?권장.{0,14}|\d|[a-d]|y|yes|yes please|go ahead|do it|sounds good|continue|proceed)[.!]?$"#,
+        #"^(?:ok|okay|ㅇㅋ|응.{0,12}|네.{0,8}|승인.{0,6}|진행.{0,8}|계속.{0,8}|실행.{0,8}|커밋.{0,8}|commit(?: it| this)?|(?:이렇게|그대로|둘다) 진행.{0,6}|(?:모두 )?권장.{0,14}|\d|[a-d]|y|yes|yes please|go ahead|do it|sounds good|continue|proceed)[.!]?$"#,
         .caseInsensitive
     )
     /// After a digit too ("in 0.4.2. Next"), unless it numbers a list: "1. Build 2. Test".

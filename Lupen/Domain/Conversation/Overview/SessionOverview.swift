@@ -12,6 +12,24 @@ import Foundation
 struct Recap: Equatable, Sendable {
     let text: String
     let createdAt: Date
+    /// Where the session was working.
+    var folder: String?
+}
+
+struct Commit: Equatable, Sendable {
+    /// Without the bracketed tags some teams put first.
+    let title: String
+    let date: Date
+
+    init(title: String, date: Date) {
+        self.title = OverviewText.replace(Self.tags, in: title, with: "")
+        self.date = date
+    }
+
+    /// Meant to be folded into another commit.
+    var isFixup: Bool { ["fixup! ", "squash! ", "amend! "].contains(where: title.hasPrefix) }
+
+    private static let tags = OverviewText.pattern(#"^(?:\[[^\]]*\]\s*)+(?=\S)"#)
 }
 
 /// A prompt, answer or interruption in a session, tools left out.
@@ -34,7 +52,7 @@ enum SessionActivity: Equatable, Sendable {
 }
 
 /// The state of a session at a glance: what was asked last, where it stands,
-/// what it waits for, and the asks and outcomes that led here.
+/// what it waits for, and the work that led here.
 ///
 /// Built only from what the conversation already contains. No model is called.
 struct SessionOverview: Equatable, Sendable {
@@ -50,23 +68,22 @@ struct SessionOverview: Equatable, Sendable {
         /// Differs from `turnId` when compaction or a notification split the
         /// work into several turns.
         let answerTurnId: String?
+        /// Made between the ask and the end of its answer.
+        var commits: [Commit] = []
     }
 
-    /// A stretch of work: the asks up to a recap, and what the recap says came
-    /// of them. An ask that no recap covers is a step of its own.
-    struct Step: Equatable, Sendable {
+    /// Everything done about one piece of work before the next.
+    struct Chapter: Equatable, Sendable {
+        /// What the work is about, in the words of its last recap or, without
+        /// one, of the ask.
+        let subject: String
+        /// How far it had got by the last recap.
+        let status: String?
         /// Oldest first. Never empty.
         let exchanges: [Exchange]
-        let recap: RecapParts?
-    }
 
-    struct Day: Equatable, Sendable {
-        let date: Date
-        let headline: String
-        /// Oldest first.
-        let steps: [Step]
-
-        var exchanges: [Exchange] { steps.flatMap(\.exchanges) }
+        var lastAskedAt: Date { exchanges.last?.askedAt ?? .distantPast }
+        var commits: [Commit] { exchanges.flatMap(\.commits) }
     }
 
     enum StopReason: Equatable, Sendable {
@@ -77,8 +94,9 @@ struct SessionOverview: Equatable, Sendable {
     }
 
     enum Now: Equatable, Sendable {
-        case recap(RecapParts, Date)
-        /// How the last answer begins.
+        case recap(RecapParts)
+        /// How the last answer begins. Empty when it has nothing to read as
+        /// a sentence.
         case reply(String)
         case stopped(StopReason)
         case working
@@ -94,13 +112,6 @@ struct SessionOverview: Equatable, Sendable {
         case working, waiting, stopped, done
     }
 
-    struct EarlierRecap: Equatable, Sendable {
-        let parts: RecapParts
-        let createdAt: Date
-        /// 0 when it was written during the last exchange.
-        let exchangesBefore: Int
-    }
-
     let state: State
     /// When the state began: the ask while working, the answer otherwise.
     let stateSince: Date
@@ -108,12 +119,23 @@ struct SessionOverview: Equatable, Sendable {
     let now: Now
     let waiting: Waiting?
     let stopReason: StopReason?
-    /// Context for a `now` that is not a recap.
-    let earlierRecap: EarlierRecap?
-    /// Oldest first.
-    let days: [Day]
+    /// Oldest first. The last one is what the session is on.
+    let chapters: [Chapter]
+    /// Where the current work stood before the last ask. nil while a recap
+    /// covers all of it.
+    let statusBefore: String?
+    /// What it said last while it works on the ask.
+    let progress: String?
 
-    var exchangeCount: Int { days.reduce(0) { $0 + $1.exchanges.count } }
+    var subject: String { chapters.last?.subject ?? lastAsk.ask }
+    var exchangeCount: Int { chapters.reduce(0) { $0 + $1.exchanges.count } }
+
+    /// How far the current work has got. Nothing while a later ask is being
+    /// worked on: see `statusBefore`.
+    var status: String? {
+        if case .recap = now { chapters.last?.status } else { nil }
+    }
+
 }
 
 // MARK: - Building
@@ -130,20 +152,24 @@ extension SessionOverview {
     static func make(
         steps: [DialogueStep],
         recaps: [Recap],
+        commits: [Commit] = [],
         activity: SessionActivity,
-        now currentDate: Date = Date(),
-        calendar: Calendar = .current
+        now currentDate: Date = Date()
     ) -> SessionOverview? {
         var drafts = Self.drafts(from: steps)
         guard !drafts.isEmpty else { return nil }
         attach(recaps, to: &drafts)
 
-        let exchanges = drafts.indices.map { index in
+        let last = drafts[drafts.count - 1]
+        let isWorking = Self.isWorking(last, activity: activity, currentDate: currentDate)
+        var exchanges = drafts.indices.map { index in
             exchange(from: drafts[index], after: index > 0 ? drafts[index - 1] : nil)
         }
-        let last = drafts[drafts.count - 1]
-        let lastExchange = exchanges[exchanges.count - 1]
-        let isWorking = Self.isWorking(last, activity: activity, currentDate: currentDate)
+        for commit in commits {
+            guard let index = drafts.lastIndex(where: { $0.askedAt <= commit.date }) else { continue }
+            let next = index + 1 < drafts.count ? drafts[index + 1].askedAt : isWorking ? currentDate : nil
+            if commit.date <= drafts[index].workEnd(before: next) { exchanges[index].commits.append(commit) }
+        }
         let stopReason = isWorking ? nil : Self.stopReason(of: last, activity: activity)
         let waiting = Self.waiting(
             on: last, activity: activity, isWorking: isWorking, stopReason: stopReason
@@ -163,15 +189,17 @@ extension SessionOverview {
             since = last.endedAt ?? last.lastStepAt
         }
 
+        let chapters = Self.chapters(of: exchanges, drafts: drafts)
         return SessionOverview(
             state: state,
             stateSince: since,
-            lastAsk: lastExchange,
+            lastAsk: exchanges[exchanges.count - 1],
             now: now,
             waiting: waiting,
             stopReason: stopReason,
-            earlierRecap: earlierRecap(in: drafts, now: now),
-            days: days(of: exchanges, drafts: drafts, calendar: calendar)
+            chapters: chapters,
+            statusBefore: statusBefore(now: now, chapters: chapters, drafts: drafts),
+            progress: isWorking ? last.lastSaid.flatMap { OverviewText.firstSentence(of: $0.text) } : nil
         )
     }
 
@@ -187,6 +215,20 @@ extension SessionOverview {
         var endedAt: Date?
         var lastStepAt: Date
         var recaps: [Recap] = []
+
+        var lastSaid: DialogueStep? {
+            [answer, lastThought].compactMap(\.self).max { $0.timestamp < $1.timestamp }
+        }
+
+        /// Work on it goes on until it is answered. When the next ask came
+        /// first, the tool calls up to then are not among the steps.
+        func workEnd(before next: Date?) -> Date {
+            guard let next, endedAt == nil else { return lastStepAt }
+            return min(next, lastStepAt.addingTimeInterval(Self.longestSilence))
+        }
+
+        /// Past this, the session was closed rather than at work.
+        private static let longestSilence: TimeInterval = 3_600
 
         /// Work picked up again: a tool call, a notification, a retry.
         mutating func reopen(at date: Date) {
@@ -317,57 +359,75 @@ extension SessionOverview {
         if isWorking { return .working }
         // A recap older than the last answer describes the step before it.
         if let recap = draft.recaps.last, recap.createdAt >= draft.lastStepAt {
-            return .recap(RecapParts(recap.text), recap.createdAt)
+            return .recap(RecapParts(recap.text))
         }
         if let stopReason { return .stopped(stopReason) }
         let text = (draft.answer ?? draft.lastThought)?.text ?? ""
-        return OverviewText.opening(of: text).map(Now.reply) ?? .stopped(.unfinished)
+        return .reply(OverviewText.opening(of: text) ?? "")
     }
 
-    private static func earlierRecap(in drafts: [Draft], now: Now) -> EarlierRecap? {
+    /// A recap says more than an answer, but only until the next answer.
+    private static func statusBefore(now: Now, chapters: [Chapter], drafts: [Draft]) -> String? {
         if case .recap = now { return nil }
-        guard let index = drafts.lastIndex(where: { !$0.recaps.isEmpty }),
-              let recap = drafts[index].recaps.last else { return nil }
-        return EarlierRecap(
-            parts: RecapParts(recap.text),
-            createdAt: recap.createdAt,
-            exchangesBefore: drafts.count - 1 - index
-        )
+        guard let current = chapters.last else { return nil }
+        if drafts.suffix(2).contains(where: { !$0.recaps.isEmpty }) { return current.status }
+        return current.exchanges.dropLast().last?.outcome
     }
 
-    // MARK: Flow
+    // MARK: Chapters
 
-    private static func days(of exchanges: [Exchange], drafts: [Draft], calendar: Calendar) -> [Day] {
-        var days: [Day] = []
+    /// A stretch of the conversation before it is joined with its neighbours.
+    private struct Stretch {
+        let subject: String
+        let recap: RecapParts?
+        var exchanges: [Exchange]
+        var asksSinceRecap = 0
+    }
+
+    /// Past this many asks a recap no longer says what the session is on.
+    private static let recapReach = 5
+    /// After a night away, asks no longer belong to the recap that comes next.
+    private static let sittingGap: TimeInterval = 6 * 3_600
+
+    private static func chapters(of exchanges: [Exchange], drafts: [Draft]) -> [Chapter] {
+        var stretches: [Stretch] = []
         var start = 0
-        for index in exchanges.indices {
-            let date = calendar.startOfDay(for: exchanges[index].askedAt)
-            let isLastOfDay = index == exchanges.count - 1
-                || calendar.startOfDay(for: exchanges[index + 1].askedAt) != date
-            guard isLastOfDay else { continue }
-            let steps = steps(of: Array(exchanges[start...index]), drafts: drafts[start...index])
-            days.append(Day(
-                date: date,
-                headline: steps.last { $0.recap != nil }?.recap?.title
-                    ?? exchanges[index].outcome
-                    ?? exchanges[index].ask,
-                steps: steps
-            ))
+        for index in drafts.indices {
+            if index > start, drafts[index].askedAt.timeIntervalSince(drafts[index - 1].lastStepAt) > sittingGap {
+                addAsks(exchanges[start..<index], to: &stretches)
+                start = index
+            }
+            // The last one covers those written before it.
+            guard let recap = drafts[index].recaps.last.map({ RecapParts($0.text) }) else { continue }
+            stretches.append(Stretch(subject: recap.subject, recap: recap, exchanges: Array(exchanges[start...index])))
             start = index + 1
         }
-        return days
+        addAsks(exchanges[start...], to: &stretches)
+        return ChapterGrouping.groups(of: stretches.map { $0.recap?.subject }).map { group in
+            let members = stretches[group.members]
+            let last = members.last?.recap
+            return Chapter(
+                subject: stretches[group.lead].subject,
+                // All that a recap which did not name the work has to say.
+                status: group.lead == group.members.upperBound - 1 ? last?.status : last?.progress,
+                exchanges: members.flatMap(\.exchanges)
+            )
+        }
     }
 
-    private static func steps(of exchanges: [Exchange], drafts: ArraySlice<Draft>) -> [Step] {
-        var steps: [Step] = []
-        var open: [Exchange] = []
-        for (exchange, draft) in zip(exchanges, drafts) {
-            open.append(exchange)
-            // The last one covers those written before it.
-            guard let recap = draft.recaps.last else { continue }
-            steps.append(Step(exchanges: open, recap: RecapParts(recap.text)))
-            open = []
+    /// Asks no recap was written about: each is a piece of work of its own,
+    /// except for those that only carry on ("ok", "commit it").
+    private static func addAsks(_ asks: ArraySlice<Exchange>, to stretches: inout [Stretch]) {
+        let continues = stretches.last.map {
+            $0.recap != nil && $0.asksSinceRecap + asks.count <= recapReach
+        } ?? false
+        for ask in asks {
+            if !stretches.isEmpty, continues || OverviewText.isShortReply(ask.ask) {
+                stretches[stretches.count - 1].exchanges.append(ask)
+                stretches[stretches.count - 1].asksSinceRecap += 1
+            } else {
+                stretches.append(Stretch(subject: OverviewText.subject(of: ask.ask), recap: nil, exchanges: [ask]))
+            }
         }
-        return steps + open.map { Step(exchanges: [$0], recap: nil) }
     }
 }
