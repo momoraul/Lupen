@@ -4359,6 +4359,22 @@ final class TurnOutlineViewController: NSViewController, NSOutlineViewDataSource
         scrollToCurrentMatch()
     }
 
+    /// Select one turn of the shown session, as if its row had been clicked.
+    func revealTurn(id turnId: String, sessionId: String) {
+        if currentSessionId != sessionId { showSession(sessionId: sessionId) }
+        if showsMatchesOnly { setShowsMatchesOnly(false) }
+        guard let node = turnNodes["\(sessionId):\(turnId)"] else { return }
+        let row = outlineView.row(forItem: node)
+        guard row >= 0 else { return }
+        isProgrammaticSelectionChange = true
+        outlineView.selectRowIndexes(IndexSet(integer: row), byExtendingSelection: false)
+        isProgrammaticSelectionChange = false
+        selectedIdentityKeyBySessionId[sessionId] = node.identityKey
+        outlineView.scrollRowToVisible(row)
+        notifySelection(for: node)
+        view.window?.makeFirstResponder(outlineView)
+    }
+
     private func scrollToCurrentMatch() {
         guard let idx = currentMatchIndex,
               idx < matchedTurnIndices.count else { return }

@@ -1,0 +1,172 @@
+//
+//  OverviewText.swift
+//  Lupen
+//
+//  Created by jaden on 2026/12/24.
+//
+
+import Foundation
+
+/// Text rules behind `SessionOverview`: which prompts a person typed, and how
+/// a long answer is reduced to plain sentences.
+///
+/// Korean endings appear as functional logic (the overview quotes the
+/// conversation in its own language); nothing here is shown as UI wording.
+enum OverviewText {
+
+    // MARK: - Asks
+
+    static let askCharacterLimit = 1_200
+
+    /// The instruction a person typed, or nil when Claude Code / Codex wrote
+    /// the prompt itself (notifications, skill bodies, compact summaries…).
+    static func humanAsk(from raw: String) -> String? {
+        var text = remove(injectedBlock, from: raw)
+        if let request = lastMatch(of: codexRequestHeading, in: text) {
+            text = String(text[request.upperBound...])
+        }
+        text = text.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !text.isEmpty,
+              firstMatch(of: machinePrompt, in: text) == nil,
+              !text.prefix(600).contains("This session is being continued from a previous conversation")
+        else { return nil }
+
+        text = replace(pastedContent, in: text, with: " (pasted text) ")
+        text = TurnPreview.clean(stripInlineMarkup(text))
+        guard !text.isEmpty else { return nil }
+        return TurnPreview.truncate(text, to: askCharacterLimit)
+    }
+
+    /// "ok", "진행해줘", "2" — readable only next to the question it answers.
+    static func isShortReply(_ ask: String) -> Bool {
+        ShortPromptContextResolver.isShort(ask) || firstMatch(of: shortReply, in: ask) != nil
+    }
+
+    // MARK: - Answers
+
+    /// Plain sentences of an answer, in order. Tables, code and headings are
+    /// dropped: they do not read as a sentence on one line.
+    static func sentences(in answer: String) -> [String] {
+        proseLines(of: answer).flatMap(splitSentences)
+    }
+
+    static func firstSentence(of answer: String) -> String? {
+        let all = sentences(in: answer)
+        return all.first { $0.count > 12 }
+            ?? all.first
+            ?? strippedLines(of: answer).map { cleanLine($0) }.first { !$0.isEmpty }
+    }
+
+    static func splitSentences(_ line: String) -> [String] {
+        var parts: [String] = []
+        var start = line.startIndex
+        for match in matches(of: sentenceBreak, in: line) {
+            parts.append(String(line[start..<match.lowerBound]))
+            start = match.upperBound
+        }
+        parts.append(String(line[start...]))
+        return parts
+            .map { $0.trimmingCharacters(in: .whitespaces) }
+            .filter { !$0.isEmpty }
+    }
+
+    /// Lines outside code fences, untouched otherwise.
+    static func strippedLines(of answer: String) -> [String] {
+        var inFence = false
+        var lines: [String] = []
+        for line in answer.split(separator: "\n", omittingEmptySubsequences: false) {
+            if line.trimmingCharacters(in: .whitespaces).hasPrefix("```") {
+                inFence.toggle()
+                continue
+            }
+            if !inFence { lines.append(String(line)) }
+        }
+        return lines
+    }
+
+    static func proseLines(of answer: String) -> [String] {
+        strippedLines(of: answer)
+            .filter { !isTableRow($0) && !isHeading($0) }
+            .map { cleanLine($0) }
+            .filter { !$0.isEmpty }
+    }
+
+    static func isTableRow(_ line: String) -> Bool {
+        line.trimmingCharacters(in: .whitespaces).hasPrefix("|")
+    }
+
+    /// `## Title`, or a line that is bold from end to end and not a sentence.
+    static func isHeading(_ line: String) -> Bool {
+        firstMatch(of: headingLine, in: line) != nil
+    }
+
+    static func cleanLine(_ line: String) -> String {
+        let text = stripInlineMarkup(replace(linePrefix, in: line, with: ""))
+        return replace(whitespaceRun, in: text, with: " ").trimmingCharacters(in: .whitespaces)
+    }
+
+    static func stripInlineMarkup(_ text: String) -> String {
+        var text = replace(markdownLink, in: text, with: "$1")
+        text = replace(numberedURL, in: text, with: "#$1")
+        text = text.replacingOccurrences(of: "**", with: "")
+        text = text.replacingOccurrences(of: "`", with: "")
+        return replace(ruleCharacters, in: text, with: "")
+    }
+
+    // MARK: - Patterns
+
+    static func pattern(_ source: String, _ options: NSRegularExpression.Options = []) -> NSRegularExpression? {
+        try? NSRegularExpression(pattern: source, options: options)
+    }
+
+    private static let injectedBlock = pattern(
+        #"<(system-reminder|in-app-browser-context|artifact-view-context)\b[^>]*>[\s\S]*?</\1>|<artifact-content-authored-by-others\s*/>"#
+    )
+    private static let codexRequestHeading = pattern(#"(?m)^## My request(?: for Codex)?:[ \t]*$"#)
+    private static let machinePrompt = pattern(
+        #"^(?:<(?:task-notification|agent-message|teammate-message|system-reminder|artifact-content|command-|local-command|bash-|user-prompt|environment_context|user_instructions|recommended_plugins|skill|subagent|turn_aborted|external_codex_apps|INSTRUCTIONS|scheduled-task|create-pr-command)|\[(?:SYSTEM|Request interrupted|Image: original|Earlier usage|Usage limit reached)|\(Re-invocation of /|Skill /\S+ (?:was loaded earlier|is already loaded)|Continue from where you left off\.|Your claude\.ai usage limit has reset|Stop hook feedback:|A session-scoped Stop hook|Caveat:|Another Claude session|Base directory for this skill:|The following is the Codex agent history|# AGENTS\.md instructions)"#
+    )
+    private static let pastedContent = pattern(#"<pasted_content[^>]*>[\s\S]*?(?:</pasted_content[^>]*>|$)"#)
+    private static let shortReply = pattern(
+        #"^(?:ok|okay|ㅇㅋ|응.{0,12}|네.{0,8}|승인.{0,6}|진행.{0,8}|계속.{0,8}|실행.{0,8}|커밋.{0,8}|(?:이렇게|그대로|둘다) 진행.{0,6}|(?:모두 )?권장.{0,14}|\d|[a-d]|y|yes|yes please|go ahead|do it|sounds good|continue|proceed)[.!]?$"#,
+        .caseInsensitive
+    )
+    private static let sentenceBreak = pattern(#"(?<=[\p{L})\]”"’%][.!?])(?<!\b(?:e\.g|i\.e|vs|cf|Mr|Dr)\.)\s+"#)
+    private static let headingLine = pattern(#"^\s{0,3}(?:#{1,6}\s+\S|\*\*[^*]*[^*.?!]\*\*:?\s*$)"#)
+    private static let linePrefix = pattern(#"^\s*(?:#{1,6}\s+|>\s*|[-*•]\s+|\d{1,2}[.)]\s+)+"#)
+    private static let markdownLink = pattern(#"\[([^\]]+)\]\([^)\s]+\)"#)
+    private static let numberedURL = pattern(#"https?://\S+/(?:pull|runs|issues)/(\d+)[^\s)]*"#)
+    private static let ruleCharacters = pattern(#"[━─]{2,}"#)
+    private static let whitespaceRun = pattern(#"\s+"#)
+
+    // MARK: - Regex helpers
+
+    static func matches(of regex: NSRegularExpression?, in text: String) -> [Range<String.Index>] {
+        guard let regex else { return [] }
+        return regex
+            .matches(in: text, range: NSRange(text.startIndex..., in: text))
+            .compactMap { Range($0.range, in: text) }
+    }
+
+    static func firstMatch(of regex: NSRegularExpression?, in text: String) -> Range<String.Index>? {
+        guard let regex,
+              let match = regex.firstMatch(in: text, range: NSRange(text.startIndex..., in: text))
+        else { return nil }
+        return Range(match.range, in: text)
+    }
+
+    private static func lastMatch(of regex: NSRegularExpression?, in text: String) -> Range<String.Index>? {
+        matches(of: regex, in: text).last
+    }
+
+    static func replace(_ regex: NSRegularExpression?, in text: String, with template: String) -> String {
+        guard let regex else { return text }
+        return regex.stringByReplacingMatches(
+            in: text, range: NSRange(text.startIndex..., in: text), withTemplate: template
+        )
+    }
+
+    private static func remove(_ regex: NSRegularExpression?, from text: String) -> String {
+        replace(regex, in: text, with: "")
+    }
+}

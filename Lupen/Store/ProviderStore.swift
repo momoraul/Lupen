@@ -204,6 +204,48 @@ extension ProviderStore: ConversationRepository {
         }
     }
 
+    /// Prompts, answers and interruptions of a session's own turns — the
+    /// session overview's input. Tool steps and sub-agent turns stay out.
+    func dialogueSteps(sessionId: String) throws -> [DialogueStep] {
+        try database.pool.read { db in
+            try Row.fetchAll(
+                db,
+                sql: """
+                    SELECT s.turn_id, s.kind, s.timestamp, s.text
+                    FROM steps s
+                    JOIN turns t ON t.session_id = s.session_id AND t.id = s.turn_id
+                    WHERE s.session_id = ?
+                      AND t.sidechain_only = 0
+                      AND s.agent_id IS NULL
+                      AND s.timestamp IS NOT NULL
+                      AND s.kind IN ('prompt', 'thought', 'reply', 'stop', 'interruption')
+                    ORDER BY t.ordinal ASC, s.ordinal ASC
+                    """,
+                arguments: [sessionId]
+            ).compactMap { row in
+                guard let kind = StepKind(rawValue: row["kind"]) else { return nil }
+                return DialogueStep(
+                    turnId: row["turn_id"],
+                    kind: kind,
+                    timestamp: row["timestamp"],
+                    text: row["text"] ?? ""
+                )
+            }
+        }
+    }
+
+    /// Changes whenever an import adds or replaces this session's steps.
+    func stepRevision(sessionId: String) throws -> String {
+        try database.pool.read { db in
+            let row = try Row.fetchOne(
+                db,
+                sql: "SELECT COUNT(*) AS n, MAX(rowid) AS last FROM steps WHERE session_id = ?",
+                arguments: [sessionId]
+            )
+            return "\(row?["n"] ?? 0):\(row?["last"] ?? 0)"
+        }
+    }
+
     func subagentLinks(sessionId: String) throws -> [StoreSubagentLinkRow] {
         try database.pool.read { db in
             try Row.fetchAll(

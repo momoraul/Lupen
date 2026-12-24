@@ -18,11 +18,16 @@ final class DashboardWindowController: NSWindowController, NSWindowDelegate {
     /// writes the developer's real window state.
     private let defaults: UserDefaults
     private let detailWindowFrameAutosaveName: String?
+    /// nil hides the sidebar's Open now group.
+    private let openSessionBoard: OpenSessionBoard?
+    private let expandedGroupsStorage: ExpandedGroupsStorage
     private var isSetUp = false
 
     init(
         store: AppStateStore,
         settings: AppSettings,
+        openSessionBoard: OpenSessionBoard? = nil,
+        expandedGroupsStorage: ExpandedGroupsStorage = ExpandedGroupsStorage(),
         autoSelectFirstSessionOnShow: Bool = true,
         defaults: UserDefaults = .standard,
         detailWindowFrameAutosaveName: String? = DetailPaneWindowController.defaultFrameAutosaveName,
@@ -33,6 +38,8 @@ final class DashboardWindowController: NSWindowController, NSWindowDelegate {
     ) {
         self.store = store
         self.settings = settings
+        self.openSessionBoard = openSessionBoard
+        self.expandedGroupsStorage = expandedGroupsStorage
         self.autoSelectFirstSessionOnShow = autoSelectFirstSessionOnShow
         self.defaults = defaults
         self.detailWindowFrameAutosaveName = detailWindowFrameAutosaveName
@@ -49,6 +56,8 @@ final class DashboardWindowController: NSWindowController, NSWindowDelegate {
             let splitVC = DashboardSplitViewController(
                 store: store,
                 settings: settings,
+                openSessionBoard: openSessionBoard,
+                expandedGroupsStorage: expandedGroupsStorage,
                 automaticSessionSelectionEnabled: autoSelectFirstSessionOnShow,
                 defaults: defaults,
                 detailWindowFrameAutosaveName: detailWindowFrameAutosaveName
@@ -59,6 +68,13 @@ final class DashboardWindowController: NSWindowController, NSWindowDelegate {
             window.onOpenLogs = { [openLogsAction] in
                 openLogsAction()
             }
+            let modeAccessory = DashboardPaneModeAccessory(mode: splitVC.paneMode) { [weak splitVC] mode in
+                splitVC?.setPaneMode(mode)
+            }
+            splitVC.onPaneModeChanged = { [weak modeAccessory] mode in
+                modeAccessory?.mode = mode
+            }
+            window.addTitlebarAccessoryViewController(modeAccessory)
             self.window = window
             updateWindowTitle()
             startObservingModeTitle()
@@ -96,6 +112,17 @@ final class DashboardWindowController: NSWindowController, NSWindowDelegate {
                 as? DashboardSplitViewController else { return }
             splitVC.detachCoordinator.restoreIfNeeded()
         }
+    }
+
+    /// Bring the dashboard forward on one session's overview. A session the
+    /// index does not have yet is selected once it arrives, unless the user
+    /// picks another one first.
+    ///
+    /// - Parameter sessionId: provider-scoped id (`claudeCode:<uuid>`).
+    func showOverview(sessionId: String) {
+        showDashboard()
+        (window?.contentViewController as? DashboardSplitViewController)?
+            .showOverview(sessionId: sessionId)
     }
 
     func windowWillClose(_ notification: Notification) {

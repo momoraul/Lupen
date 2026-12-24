@@ -7,6 +7,7 @@ import Foundation
 /// supplies `firstTurnPreview` from `store.firstTurn(in:)`.
 ///
 /// Priority (first non-empty wins):
+///   0. `givenTitle` — a title the user gave the session in Lupen itself.
 ///   1. `session.customTitle` — user-assigned via Claude Code `/rename`.
 ///      Highest priority: if the user bothered to name the session, the
 ///      label must never drift back to derived content.
@@ -40,6 +41,7 @@ enum SessionTitleResolver {
     /// room for future UX that cares (e.g. italic for pure slug fallback,
     /// or a "stale" indicator when only `cachedTitle` is available).
     enum Origin: Equatable, Sendable {
+        case given        // given in Lupen
         case custom       // `session.customTitle` — user /rename
         case firstTurn    // live `firstTurnPreview`
         case cached       // `session.cachedTitle`
@@ -63,8 +65,10 @@ enum SessionTitleResolver {
     /// outer whitespace is trimmed before display (inner spacing preserved).
     static func resolve(
         session: Session,
+        givenTitle: String? = nil,
         firstTurnPreview: String?
     ) -> Resolved {
+        if let givenTitle { return Resolved(text: givenTitle, origin: .given) }
         if let custom = session.customTitle,
            !custom.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
             return Resolved(text: custom, origin: .custom)

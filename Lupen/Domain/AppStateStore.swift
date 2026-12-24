@@ -577,6 +577,7 @@ final class AppStateStore: @unchecked Sendable {
     func filteredSessions(
         _ filter: SessionFilter,
         provider: ProviderKind? = nil,
+        titles: [SessionTitle] = [],
         now: Date = Date(),
         includeHiddenBillingSessions: Bool = false
     ) -> [Session] {
@@ -644,7 +645,8 @@ final class AppStateStore: @unchecked Sendable {
                 // prompt text.
                 if !filter.query.isEmpty {
                     return sessionMatchesQuery(
-                        session, query: filter.query, contentMatchIds: contentMatchIds
+                        session, title: titles.text(for: session),
+                        query: filter.query, contentMatchIds: contentMatchIds
                     )
                 }
                 return true
@@ -677,6 +679,7 @@ final class AppStateStore: @unchecked Sendable {
     /// noise every time a common word appeared in an answer.
     private func sessionMatchesQuery(
         _ session: Session,
+        title: String?,
         query: String,
         contentMatchIds: Set<String>? = nil
     ) -> Bool {
@@ -692,6 +695,7 @@ final class AppStateStore: @unchecked Sendable {
            slug.localizedCaseInsensitiveContains(query) {
             return true
         }
+        if let title, title.localizedCaseInsensitiveContains(query) { return true }
         if let customTitle = session.customTitle,
            customTitle.localizedCaseInsensitiveContains(query) {
             return true

@@ -351,11 +351,14 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             settings: settings,
             rateLimitSampleStore: rateLimitSampleStore
         )
+        // Tests must not list the sessions running on the developer's Mac.
+        let openSessionBoard = isTestHost ? nil : OpenSessionBoard(store: store, settings: settings)
         // Bind the local first, then store it — avoids a `dashboardController!`
         // force-unwrap on the launch path.
         let dashboard = DashboardWindowController(
             store: store,
             settings: settings,
+            openSessionBoard: openSessionBoard,
             autoSelectFirstSessionOnShow: !launchDiagnosticsConfig.dashboardAutoSelectDisabled,
             openLogsAction: { [weak self] in
                 self?.openLogs(nil)

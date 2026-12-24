@@ -223,6 +223,21 @@ final class AppSettings {
         }
     }
 
+    var floatingSessions: FloatingSessionsPrefs {
+        didSet {
+            guard oldValue != floatingSessions else { return }
+            schedulePersist()
+        }
+    }
+
+    /// Titles the user gave sessions in Lupen.
+    var sessionTitles: [SessionTitle] {
+        didSet {
+            guard oldValue != sessionTitles else { return }
+            schedulePersist()
+        }
+    }
+
     /// User's session-source overrides (added folders + enable/name changes).
     /// Built-in and auto-detected sources are layered on at resolve time; this
     /// stores only what the user customised. Observed so the picker/indexing
@@ -433,6 +448,8 @@ final class AppSettings {
         self.showParseErrorBadge = loaded.showParseErrorBadge
         self.statuslinePrefs = loaded.statuslinePrefs
         self.sessionSources = loaded.sessionSources
+        self.floatingSessions = loaded.floatingSessions
+        self.sessionTitles = loaded.sessionTitles
         // didSet doesn't fire during init, so seed the composed list here.
         self.resolvedSources = SessionSourceRegistry.resolve(saved: loaded.sessionSources)
     }
@@ -559,7 +576,9 @@ final class AppSettings {
             showParseWarningBadge: showParseWarningBadge,
             showParseErrorBadge: showParseErrorBadge,
             statuslinePrefs: statuslinePrefs,
-            sessionSources: sessionSources
+            sessionSources: sessionSources,
+            floatingSessions: floatingSessions,
+            sessionTitles: sessionTitles
         )
     }
 
