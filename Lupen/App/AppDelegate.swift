@@ -202,7 +202,7 @@ enum HeadlessSmokeTestRunner {
 }
 
 @MainActor
-final class AppDelegate: NSObject, NSApplicationDelegate {
+final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation {
 
     private var store: AppStateStore!
     private var settings: AppSettings!
@@ -212,6 +212,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     private var reportsWindowController: ReportsWindowController?
     private var verifyCostsWindowController: VerifyCostsWindowController?
     private var preferencesWindowController: PreferencesWindowController?
+    private var floatingSessionsController: FloatingSessionsController?
+    private lazy var sessionReplies = SessionReplies()
     private var manageSessionsWindowController: ManageSessionsWindowController?
     /// Store cache the manage window uses to read an inactive provider's index.
     private var managedReadStores: [String: ProviderStore] = [:]
@@ -375,8 +377,21 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             guard let self else { return nil }
             return StatusBarMenuBuilder.makeMenu(
                 target: self,
-                verifyTitle: self.settings.activeProvider.verificationMenuTitle
+                verifyTitle: self.settings.activeProvider.verificationMenuTitle,
+                showsFloatingSessions: self.settings.floatingSessions.isShown
             )
+        }
+
+        if let openSessionBoard, smokeTest == nil {
+            let floating = FloatingSessionsController(
+                board: openSessionBoard,
+                settings: settings,
+                replies: sessionReplies,
+                openInLupen: { dashboard.showOverview(sessionId: $0) },
+                openReplySettings: { [weak self] in self?.showPreferences(.floatingSessions) }
+            )
+            floatingSessionsController = floating
+            floating.start()
         }
 
         // Honour the user's "Open Dashboard on launch" preference. Skip
@@ -1163,6 +1178,14 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         dashboardItem.target = self
         windowMenu.addItem(dashboardItem)
 
+        let floatingItem = NSMenuItem(
+            title: "Floating Sessions",
+            action: #selector(toggleFloatingSessions(_:)),
+            keyEquivalent: ""
+        )
+        floatingItem.target = self
+        windowMenu.addItem(floatingItem)
+
         let reportsItem = NSMenuItem(
             title: "Reports…",
             action: #selector(openReports(_:)),
@@ -1354,13 +1377,18 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     /// the SwiftUI hosting controller isn't paid for until the user asks
     /// for it.
     @objc func openPreferences(_ sender: Any?) {
+        showPreferences()
+    }
+
+    private func showPreferences(_ section: PreferencesForm.Anchor? = nil) {
         if preferencesWindowController == nil {
             preferencesWindowController = PreferencesWindowController(
                 settings: settings,
                 onRevealLogFile: { [weak self] in self?.revealLogFileInFinder(nil) },
                 onClearCacheAndReparse: { [weak self] in self?.clearCacheAndReparse(nil) },
                 onCheckIndexIntegrity: { [weak self] in self?.checkIndexIntegrity(nil) },
-                statuslineService: statuslineService
+                statuslineService: statuslineService,
+                sessionReplies: sessionReplies
             )
         }
         // Re-derive state when the window opens so the user sees the
@@ -1371,7 +1399,21 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             statuslineService.refreshState()
             statuslineService.syncSamplePrefsFromStore()
         }
-        preferencesWindowController?.show()
+        sessionReplies.refresh()
+        preferencesWindowController?.show(section)
+    }
+
+    // MARK: - Floating sessions window
+
+    @objc func toggleFloatingSessions(_ sender: Any?) {
+        settings.floatingSessions.isShown.toggle()
+    }
+
+    func validateMenuItem(_ menuItem: NSMenuItem) -> Bool {
+        if menuItem.action == #selector(toggleFloatingSessions(_:)) {
+            menuItem.state = settings.floatingSessions.isShown ? .on : .off
+        }
+        return true
     }
 
     // MARK: - Dashboard window (Window ▸ Dashboard)

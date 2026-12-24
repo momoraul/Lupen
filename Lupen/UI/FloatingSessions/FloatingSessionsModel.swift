@@ -1,0 +1,298 @@
+//
+//  FloatingSessionsModel.swift
+//  Lupen
+//
+//  Created by jaden on 2026/12/24.
+//
+
+import Foundation
+import Observation
+
+/// State of the floating sessions window: which session is open, what is
+/// typed for it, and whether it was delivered.
+@MainActor
+@Observable
+final class FloatingSessionsModel {
+
+    enum ReplyAvailability: Equatable {
+        case ready
+        /// The user has not installed the reply plugin.
+        case off
+        /// This version of Lupen comes with a newer plugin.
+        case needsUpdate
+        /// The session was opened before the plugin was there.
+        case needsReload
+        /// The session runs a Claude Code that is too old for the plugin.
+        case needsNewerClaude
+        /// A dialog in the terminal has to be answered first.
+        case dialogOpen
+        case unavailable
+    }
+
+    enum Delivery: Equatable {
+        case sending
+        case sent
+        /// Handed over, but not in the conversation yet.
+        case queued
+        case failed(String)
+    }
+
+    struct TitleEdit: Equatable {
+        let id: String
+        let initialText: String
+    }
+
+    let settings: AppSettings
+    private let board: OpenSessionBoard
+    private let reader: OpenSessionReader
+    private let replies: SessionReplies
+    @ObservationIgnored let openReplySettings: () -> Void
+
+    private(set) var expandedId: String?
+    private(set) var justStartedWaiting: Set<String> = []
+    private(set) var deliveries: [String: Delivery] = [:]
+    var drafts: [String: String] = [:]
+    private(set) var titleEdit: TitleEdit?
+
+    private var isPointerInside = false
+    /// Row order to keep while the user points at the window or reads a
+    /// session, so nothing moves away from under a click.
+    private var held: (order: FloatingSessionsPrefs.Order, ids: [String])?
+
+    @ObservationIgnored private var lastStates: [String: SessionOverview.State] = [:]
+
+    init(
+        board: OpenSessionBoard,
+        settings: AppSettings,
+        reader: OpenSessionReader = OpenSessionReader(),
+        replies: SessionReplies,
+        openReplySettings: @escaping () -> Void = {}
+    ) {
+        self.board = board
+        self.settings = settings
+        self.reader = reader
+        self.replies = replies
+        self.openReplySettings = openReplySettings
+    }
+
+    /// Top to bottom.
+    var entries: [OpenSessionBoard.Entry]? {
+        guard let entries = board.entries else { return nil }
+        let prefs = settings.floatingSessions
+        if prefs.order.movesOnItsOwn, let held, held.order == prefs.order {
+            return SessionArrangement.sorted(entries, like: held.ids)
+        }
+        return SessionArrangement.arranged(entries, by: prefs.order, places: prefs.places)
+    }
+
+    var isUnreadable: Bool { board.isUnreadable }
+
+    var level: FloatingSessionsPrefs.Level {
+        get { settings.floatingSessions.level }
+        set { settings.floatingSessions.level = newValue }
+    }
+
+    var isCollapsed: Bool {
+        get { settings.floatingSessions.isCollapsed }
+        set {
+            if newValue {
+                finishTitleEdit(nil)
+                if let expandedId { toggle(expandedId) }
+            }
+            settings.floatingSessions.isCollapsed = newValue
+        }
+    }
+
+    var expandedEntry: OpenSessionBoard.Entry? {
+        entries?.first { $0.id == expandedId }
+    }
+
+    func count(of state: SessionOverview.State) -> Int {
+        entries?.count { $0.state == state } ?? 0
+    }
+
+    func titles(of state: SessionOverview.State) -> [String] {
+        let labels = labels
+        return (entries ?? []).filter { $0.state == state }.map { labels[$0.id]?.title ?? $0.title }
+    }
+
+    func toggle(_ id: String) {
+        expandedId = expandedId == id ? nil : id
+        updateHold()
+    }
+
+    // MARK: - Order
+
+    var order: FloatingSessionsPrefs.Order {
+        get { settings.floatingSessions.order }
+        set {
+            settings.floatingSessions.order = newValue
+            held = nil
+            updateHold()
+        }
+    }
+
+    func pointerChanged(isInside: Bool) {
+        isPointerInside = isInside
+        updateHold()
+    }
+
+    private func updateHold() {
+        if !isPointerInside, expandedId == nil, titleEdit == nil {
+            held = nil
+        } else if held?.order != order {
+            held = entries.map { (order, $0.map(\.id)) }
+        }
+    }
+
+    /// Puts a session in front of another one, or last.
+    func move(_ id: String, before nextId: String?) {
+        guard var sessions = entries?.map(\.session),
+              let from = sessions.firstIndex(where: { $0.id == id }) else { return }
+        let session = sessions.remove(at: from)
+        sessions.insert(session, at: sessions.firstIndex { $0.id == nextId } ?? sessions.endIndex)
+
+        var prefs = settings.floatingSessions
+        prefs.places = SessionArrangement.places(
+            for: sessions, keepingClosedOf: prefs.order == .manual ? prefs.places : []
+        )
+        prefs.order = .manual
+        settings.floatingSessions = prefs
+    }
+
+    /// One step up (-1) or down (1).
+    func move(_ id: String, by step: Int) {
+        guard let ids = entries?.map(\.id), let from = ids.firstIndex(of: id),
+              ids.indices.contains(from + step) else { return }
+        let next = from + (step > 0 ? step + 1 : step)
+        move(id, before: ids.indices.contains(next) ? ids[next] : nil)
+    }
+
+    private func rememberPlaces() {
+        guard order == .manual, let sessions = board.entries?.map(\.session) else { return }
+        let places = SessionArrangement.updated(settings.floatingSessions.places, for: sessions, now: Date())
+        if places != settings.floatingSessions.places { settings.floatingSessions.places = places }
+    }
+
+    // MARK: - Titles
+
+    /// By session id.
+    var labels: [String: SessionLabel] {
+        SessionLabel.labels(
+            for: entries ?? [], titles: settings.sessionTitles, fields: settings.floatingSessions.fields
+        )
+    }
+
+    func editTitle(of id: String) {
+        titleEdit = labels[id].map { TitleEdit(id: id, initialText: $0.title) }
+        updateHold()
+    }
+
+    /// nil cancels. An empty title removes the one there was.
+    func finishTitleEdit(_ text: String?) {
+        guard let edit = titleEdit else { return }
+        titleEdit = nil
+        updateHold()
+        // Saving an untouched folder name would freeze it.
+        guard let text = text?.split(whereSeparator: \.isNewline).joined(separator: " ")
+            .trimmingCharacters(in: .whitespaces), text != edit.initialText,
+            let session = entries?.first(where: { $0.id == edit.id })?.session else { return }
+        settings.sessionTitles.set(text.isEmpty ? nil : text, for: session)
+    }
+
+    func removeTitle(of id: String) {
+        settings.sessionTitles.remove(for: id)
+    }
+
+    // MARK: - Noticing changes
+
+    static let highlightDuration: Duration = .seconds(1.6)
+
+    func entriesChanged() {
+        rememberPlaces()
+        if let expandedId, let entries, !entries.contains(where: { $0.id == expandedId }) {
+            toggle(expandedId)
+        }
+        if let titleEdit, let entries, !entries.contains(where: { $0.id == titleEdit.id }) { finishTitleEdit(nil) }
+        highlightNewlyWaiting()
+    }
+
+    private func highlightNewlyWaiting() {
+        let states = Dictionary(uniqueKeysWithValues: (entries ?? []).map { ($0.id, $0.state) })
+        let started = states.filter { id, state in
+            state == .waiting && lastStates[id].map { $0 != .waiting } ?? false
+        }.map(\.key)
+        lastStates = states
+        guard !started.isEmpty else { return }
+        justStartedWaiting.formUnion(started)
+        Task {
+            try? await Task.sleep(for: Self.highlightDuration)
+            justStartedWaiting.subtract(started)
+        }
+    }
+
+    // MARK: - Replying
+
+    func replyAvailability(for session: OpenSession) -> ReplyAvailability {
+        switch replies.pluginState {
+        case .notInstalled: return .off
+        case .needsUpdate: return .needsUpdate
+        case .installed: break
+        }
+        switch session.status {
+        case .waiting: return .dialogOpen
+        case .unknown: return .unavailable
+        case .busy, .idle, .shell: break
+        }
+        if replies.isListening(session) { return .ready }
+        if case .other = session.kind { return .unavailable }
+        if let version = session.claudeVersion, !ReplyPlugin.supports(claudeVersion: version) {
+            return .needsNewerClaude
+        }
+        return .needsReload
+    }
+
+    func send(to id: String) async {
+        guard deliveries[id] != .sending else { return }
+        let draft = drafts[id] ?? ""
+        let prompt: String
+        switch ReplyCourier.validate(draft) {
+        case .success(let text): prompt = text
+        case .failure(let failure):
+            deliveries[id] = failure == .emptyPrompt ? nil : .failed(failure.message)
+            return
+        }
+        deliveries[id] = .sending
+
+        // A dialog may have opened since the card was drawn, and "yes" means
+        // something else there.
+        replies.refresh()
+        let reader = reader
+        let listing = await Task.detached { reader.read() }.value
+        guard case .sessions(let sessions) = listing,
+              let session = sessions.first(where: { $0.id == id }),
+              replyAvailability(for: session) == .ready
+        else {
+            deliveries[id] = .failed("Not sent: the session changed. Check the terminal.")
+            return
+        }
+
+        switch await replies.send(prompt, to: session) {
+        case .success(let receipt):
+            if drafts[id] == draft { drafts[id] = nil }
+            let delivery: Delivery = receipt == .entered ? .sent : .queued
+            deliveries[id] = delivery
+            Task {
+                try? await Task.sleep(for: .seconds(receipt == .entered ? 3 : 8))
+                if deliveries[id] == delivery { deliveries[id] = nil }
+            }
+        case .failure(let failure):
+            deliveries[id] = .failed(failure.message)
+        }
+    }
+
+    func draftChanged(_ text: String, for id: String) {
+        drafts[id] = text.isEmpty ? nil : text
+        if case .failed = deliveries[id] { deliveries[id] = nil }
+    }
+}

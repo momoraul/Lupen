@@ -41,6 +41,21 @@ struct PreferencesForm: View {
     /// section. Production AppDelegate always supplies one.
     var statuslineService: StatuslineConnectionService? = nil
 
+    var sessionReplies: SessionReplies? = nil
+
+    var scroller: Scroller? = nil
+
+    /// A section that can be opened directly.
+    enum Anchor: Hashable {
+        case floatingSessions
+    }
+
+    @MainActor
+    @Observable
+    final class Scroller {
+        var target: Anchor?
+    }
+
     /// The active-source selection for the Mode picker. Reads `activeSourceId`
     /// and routes writes through `setActiveSource` (which only honours enabled
     /// sources — the picker lists exactly those).
@@ -52,6 +67,19 @@ struct PreferencesForm: View {
     }
 
     var body: some View {
+        ScrollViewReader { proxy in
+            form.onChange(of: scroller?.target, initial: true) { _, target in
+                guard let target else { return }
+                // On first opening the rows are not laid out yet.
+                Task {
+                    proxy.scrollTo(target, anchor: .center)
+                    scroller?.target = nil
+                }
+            }
+        }
+    }
+
+    private var form: some View {
         Form {
             Section {
                 Toggle("Start at Login", isOn: $settings.startAtLogin)
@@ -109,6 +137,42 @@ struct PreferencesForm: View {
 
             if let svc = statuslineService {
                 StatuslineSettingsSection(service: svc)
+            }
+
+            Section {
+                Toggle("Show Floating Sessions Window", isOn: $settings.floatingSessions.isShown)
+                LabeledContent("Each Session Shows") {
+                    VStack(alignment: .leading, spacing: 6) {
+                        ForEach(FloatingSessionsPrefs.Field.allCases, id: \.self) { field in
+                            Toggle(field.title, isOn: $settings.floatingSessions[field])
+                                .toggleStyle(.checkbox)
+                                .disabled(settings.floatingSessions.fields == [field])
+                        }
+                    }
+                }
+                .disabled(!settings.floatingSessions.isShown)
+                .padding(.leading, 20)
+                Picker("Order", selection: $settings.floatingSessions.order) {
+                    ForEach(FloatingSessionsPrefs.Order.allCases, id: \.self) { Text($0.title) }
+                }
+                .disabled(!settings.floatingSessions.isShown)
+                .padding(.leading, 20)
+                Toggle("Fade When the Pointer Is Away", isOn: $settings.floatingSessions.fadesWhenPointerIsAway)
+                    .disabled(!settings.floatingSessions.isShown)
+                    .padding(.leading, 20)
+                if let sessionReplies {
+                    ReplyPluginSettingsRow(replies: sessionReplies)
+                        .disabled(!settings.floatingSessions.isShown && sessionReplies.pluginState == .notInstalled)
+                        .padding(.leading, 20)
+                        .id(Anchor.floatingSessions)
+                }
+            } header: {
+                Text("Floating Sessions")
+            } footer: {
+                Text("A small window that stays above other apps and shows which open Claude Code sessions are working and which are waiting on you. Click a session to see its context, or drag it to where you want it. Control-click it to give it a title of your own, which takes the place of the folder name.")
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+                    .fixedSize(horizontal: false, vertical: true)
             }
 
             Section {

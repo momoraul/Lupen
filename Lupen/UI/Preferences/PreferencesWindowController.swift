@@ -23,13 +23,15 @@ import SwiftUI
 final class PreferencesWindowController: NSWindowController, NSWindowDelegate {
 
     private let settings: AppSettings
+    private let scroller = PreferencesForm.Scroller()
 
     init(
         settings: AppSettings,
         onRevealLogFile: @escaping () -> Void,
         onClearCacheAndReparse: @escaping () -> Void,
         onCheckIndexIntegrity: @escaping () -> Void,
-        statuslineService: StatuslineConnectionService? = nil
+        statuslineService: StatuslineConnectionService? = nil,
+        sessionReplies: SessionReplies? = nil
     ) {
         self.settings = settings
 
@@ -56,7 +58,9 @@ final class PreferencesWindowController: NSWindowController, NSWindowDelegate {
             onRevealLogFile: onRevealLogFile,
             onClearCacheAndReparse: onClearCacheAndReparse,
             onCheckIndexIntegrity: onCheckIndexIntegrity,
-            statuslineService: statuslineService
+            statuslineService: statuslineService,
+            sessionReplies: sessionReplies,
+            scroller: scroller
         )
         let hosting = NSHostingController(rootView: root)
         // Auto-size to SwiftUI content. Form.grouped drives the window height
@@ -69,8 +73,9 @@ final class PreferencesWindowController: NSWindowController, NSWindowDelegate {
     @available(*, unavailable)
     required init?(coder: NSCoder) { fatalError() }
 
-    func show() {
+    func show(_ section: PreferencesForm.Anchor? = nil) {
         window?.bringToFront()
+        scroller.target = section
     }
 
     // MARK: - NSWindowDelegate
