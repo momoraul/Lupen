@@ -68,7 +68,8 @@ enum SessionOverviewWording {
         if let waiting = overview.waiting { return text(for: waiting) }
         switch overview.now {
         case .working: return overview.lastAsk.ask
-        case .recap(let text, _), .reply(let text): return text
+        case .recap(let recap, _): return recap.text
+        case .reply(let text): return text
         case .stopped(let reason): return summary(of: reason)
         }
     }
@@ -105,8 +106,15 @@ enum SessionOverviewWording {
             : dayAndClock.string(from: date)
     }
 
+    static func dayName(_ date: Date, calendar: Calendar = .current) -> String {
+        if calendar.isDateInToday(date) { return "Today" }
+        if calendar.isDateInYesterday(date) { return "Yesterday" }
+        return day.string(from: date)
+    }
+
     static let clock = formatter("HH:mm")
     static let day = formatter("MM/dd EEE")
+    static let shortDay = formatter("MM/dd")
     private static let dayAndClock = formatter("MM/dd HH:mm")
 
     private static func formatter(_ format: String) -> DateFormatter {

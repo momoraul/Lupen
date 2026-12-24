@@ -52,11 +52,21 @@ struct SessionOverview: Equatable, Sendable {
         let answerTurnId: String?
     }
 
+    /// A stretch of work: the asks up to a recap, and what the recap says came
+    /// of them. An ask that no recap covers is a step of its own.
+    struct Step: Equatable, Sendable {
+        /// Oldest first. Never empty.
+        let exchanges: [Exchange]
+        let recap: RecapParts?
+    }
+
     struct Day: Equatable, Sendable {
         let date: Date
         let headline: String
         /// Oldest first.
-        let exchanges: [Exchange]
+        let steps: [Step]
+
+        var exchanges: [Exchange] { steps.flatMap(\.exchanges) }
     }
 
     enum StopReason: Equatable, Sendable {
@@ -67,7 +77,8 @@ struct SessionOverview: Equatable, Sendable {
     }
 
     enum Now: Equatable, Sendable {
-        case recap(String, Date)
+        case recap(RecapParts, Date)
+        /// How the last answer begins.
         case reply(String)
         case stopped(StopReason)
         case working
@@ -84,7 +95,7 @@ struct SessionOverview: Equatable, Sendable {
     }
 
     struct EarlierRecap: Equatable, Sendable {
-        let text: String
+        let parts: RecapParts
         let createdAt: Date
         /// 0 when it was written during the last exchange.
         let exchangesBefore: Int
@@ -210,7 +221,9 @@ extension SessionOverview {
                 }
                 continue
             }
-            guard !drafts.isEmpty else { continue }
+            // Compacting an idle session is not work; the recap still stands.
+            guard !drafts.isEmpty, step.kind != .prompt || !OverviewText.isCompactSummary(step.text)
+            else { continue }
             apply(step, to: &drafts[drafts.count - 1])
         }
         return drafts
@@ -304,12 +317,11 @@ extension SessionOverview {
         if isWorking { return .working }
         // A recap older than the last answer describes the step before it.
         if let recap = draft.recaps.last, recap.createdAt >= draft.lastStepAt {
-            return .recap(cleaned(recap), recap.createdAt)
+            return .recap(RecapParts(recap.text), recap.createdAt)
         }
         if let stopReason { return .stopped(stopReason) }
         let text = (draft.answer ?? draft.lastThought)?.text ?? ""
-        guard let sentence = OverviewText.firstSentence(of: text) else { return .stopped(.unfinished) }
-        return .reply(sentence)
+        return OverviewText.opening(of: text).map(Now.reply) ?? .stopped(.unfinished)
     }
 
     private static func earlierRecap(in drafts: [Draft], now: Now) -> EarlierRecap? {
@@ -317,14 +329,10 @@ extension SessionOverview {
         guard let index = drafts.lastIndex(where: { !$0.recaps.isEmpty }),
               let recap = drafts[index].recaps.last else { return nil }
         return EarlierRecap(
-            text: cleaned(recap),
+            parts: RecapParts(recap.text),
             createdAt: recap.createdAt,
             exchangesBefore: drafts.count - 1 - index
         )
-    }
-
-    private static func cleaned(_ recap: Recap) -> String {
-        OverviewText.cleanLine(recap.text)
     }
 
     // MARK: Flow
@@ -337,16 +345,29 @@ extension SessionOverview {
             let isLastOfDay = index == exchanges.count - 1
                 || calendar.startOfDay(for: exchanges[index + 1].askedAt) != date
             guard isLastOfDay else { continue }
-            let recap = drafts[start...index].last { !$0.recaps.isEmpty }?.recaps.last
+            let steps = steps(of: Array(exchanges[start...index]), drafts: drafts[start...index])
             days.append(Day(
                 date: date,
-                headline: recap.flatMap { OverviewText.splitSentences(cleaned($0)).first }
+                headline: steps.last { $0.recap != nil }?.recap?.title
                     ?? exchanges[index].outcome
                     ?? exchanges[index].ask,
-                exchanges: Array(exchanges[start...index])
+                steps: steps
             ))
             start = index + 1
         }
         return days
+    }
+
+    private static func steps(of exchanges: [Exchange], drafts: ArraySlice<Draft>) -> [Step] {
+        var steps: [Step] = []
+        var open: [Exchange] = []
+        for (exchange, draft) in zip(exchanges, drafts) {
+            open.append(exchange)
+            // The last one covers those written before it.
+            guard let recap = draft.recaps.last else { continue }
+            steps.append(Step(exchanges: open, recap: RecapParts(recap.text)))
+            open = []
+        }
+        return steps + open.map { Step(exchanges: [$0], recap: nil) }
     }
 }

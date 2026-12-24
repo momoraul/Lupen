@@ -28,13 +28,18 @@ enum OverviewText {
         text = text.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !text.isEmpty,
               firstMatch(of: machinePrompt, in: text) == nil,
-              !text.prefix(600).contains("This session is being continued from a previous conversation")
+              !isCompactSummary(text)
         else { return nil }
 
         text = replace(pastedContent, in: text, with: " (pasted text) ")
         text = TurnPreview.clean(stripInlineMarkup(text))
         guard !text.isEmpty else { return nil }
         return TurnPreview.truncate(text, to: askCharacterLimit)
+    }
+
+    /// What Claude Code hands itself when it compacts a conversation.
+    static func isCompactSummary(_ prompt: String) -> Bool {
+        prompt.prefix(600).contains("This session is being continued from a previous conversation")
     }
 
     /// "ok", "진행해줘", "2" — readable only next to the question it answers.
@@ -56,6 +61,22 @@ enum OverviewText {
             ?? all.first
             ?? strippedLines(of: answer).map { cleanLine($0) }.first { !$0.isEmpty }
     }
+
+    /// The first sentences of an answer, as many as can be taken in at once.
+    static func opening(of answer: String) -> String? {
+        guard let first = firstSentence(of: answer) else { return nil }
+        var text = first
+        for sentence in sentences(in: answer).drop(while: { $0 != first }).dropFirst().prefix(2) {
+            // A line without a period is an item of a list.
+            guard let last = text.last, ".!?)”\"".contains(last), sentence.last.map(".!)”\"".contains) == true,
+                  text.count + sentence.count < openingCharacterLimit, !ClosingQuestion.isQuestion(sentence)
+            else { break }
+            text += " \(sentence)"
+        }
+        return text
+    }
+
+    private static let openingCharacterLimit = 180
 
     static func splitSentences(_ line: String) -> [String] {
         var parts: [String] = []
@@ -105,9 +126,12 @@ enum OverviewText {
         return replace(whitespaceRun, in: text, with: " ").trimmingCharacters(in: .whitespaces)
     }
 
+    /// Links and paths are cut down to the part that names something.
     static func stripInlineMarkup(_ text: String) -> String {
         var text = replace(markdownLink, in: text, with: "$1")
         text = replace(numberedURL, in: text, with: "#$1")
+        text = replace(longURL, in: text, with: "$1/…")
+        text = replace(filePath, in: text, with: "$1").replacingOccurrences(of: "\\ ", with: " ")
         text = text.replacingOccurrences(of: "**", with: "")
         text = text.replacingOccurrences(of: "`", with: "")
         return replace(ruleCharacters, in: text, with: "")
@@ -131,11 +155,19 @@ enum OverviewText {
         #"^(?:ok|okay|ㅇㅋ|응.{0,12}|네.{0,8}|승인.{0,6}|진행.{0,8}|계속.{0,8}|실행.{0,8}|커밋.{0,8}|(?:이렇게|그대로|둘다) 진행.{0,6}|(?:모두 )?권장.{0,14}|\d|[a-d]|y|yes|yes please|go ahead|do it|sounds good|continue|proceed)[.!]?$"#,
         .caseInsensitive
     )
-    private static let sentenceBreak = pattern(#"(?<=[\p{L})\]”"’%][.!?])(?<!\b(?:e\.g|i\.e|vs|cf|Mr|Dr)\.)\s+"#)
+    /// After a digit too ("in 0.4.2. Next"), unless it numbers a list: "1. Build 2. Test".
+    static let sentenceBreak = pattern(
+        #"(?<=[\p{L}\d)\]”"’%][.!?])(?<!\b(?:e\.g|i\.e|vs|cf|Mr|Dr)\.)(?<!(?:^|[\s(])\d{1,2}\.)\s+"#
+    )
     private static let headingLine = pattern(#"^\s{0,3}(?:#{1,6}\s+\S|\*\*[^*]*[^*.?!]\*\*:?\s*$)"#)
     private static let linePrefix = pattern(#"^\s*(?:#{1,6}\s+|>\s*|[-*•]\s+|\d{1,2}[.)]\s+)+"#)
     private static let markdownLink = pattern(#"\[([^\]]+)\]\([^)\s]+\)"#)
-    private static let numberedURL = pattern(#"https?://\S+/(?:pull|runs|issues)/(\d+)[^\s)]*"#)
+    private static let numberedURL = pattern(#"https?://\S+/(?:pull|runs|issues)/(\d+)(?:[^\s)가-힣]*[^\s)가-힣.,;:])?"#)
+    private static let longURL = pattern(#"https?://([\w.-]+)/[^\s)\]"'”’가-힣]{15,}[^\s)\]"'”’가-힣.,;:]"#)
+    /// Two folders or more. A path without a file extension may be a branch.
+    private static let filePath = pattern(
+        #"(?<![\w./~:@…+-])(?:~|\.{1,2})?/?(?:[\w.@+-]+/){2,}((?:[\w@+-]|\\ )(?:[\w.@+-]|\\ )*\.[A-Za-z][A-Za-z0-9]{0,11})(?![A-Za-z0-9_/])"#
+    )
     private static let ruleCharacters = pattern(#"[━─]{2,}"#)
     private static let whitespaceRun = pattern(#"\s+"#)
 

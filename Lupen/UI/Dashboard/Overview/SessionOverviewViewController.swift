@@ -276,11 +276,17 @@ final class SessionOverviewViewController: NSViewController {
         )]
 
         switch overview.now {
-        case .recap(let text, let createdAt):
-            rows.append(nowRow(text, detail: "Recap · \(SessionOverviewWording.time(createdAt))"))
+        case .recap(let recap, let createdAt):
+            rows.append(OverviewSummaryRowView(
+                caption: "So far", detail: "Recap · \(SessionOverviewWording.time(createdAt))",
+                text: OverviewRowStyle.text(recap.progress, font: OverviewRowStyle.bodyFont, color: .labelColor)
+            ))
+            if let next = recap.next {
+                rows.append(OverviewSummaryRowView(caption: "Next", detail: nil, text: lead(next, rest: "")))
+            }
             if let reason = overview.stopReason { rows.append(stoppedRow(reason, overview)) }
         case .reply(let text):
-            rows.append(nowRow(text, detail: "First line of the answer"))
+            rows.append(nowRow(text, detail: "Start of the answer"))
         case .stopped(let reason):
             rows.append(stoppedRow(reason, overview))
         case .working where overview.waiting == nil:
@@ -349,7 +355,7 @@ final class SessionOverviewViewController: NSViewController {
         return OverviewSummaryRowView(
             caption: "Before this", detail: detail,
             text: OverviewRowStyle.text(
-                recap.text, font: OverviewRowStyle.bodyFont, color: .secondaryLabelColor
+                recap.parts.text, font: OverviewRowStyle.bodyFont, color: .secondaryLabelColor
             )
         )
     }
