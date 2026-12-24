@@ -74,10 +74,11 @@ final class FloatingPanel: NSPanel {
 }
 
 /// Reacts to the first click even though the app is not active, and reports
-/// whether the pointer is over it.
+/// whether the pointer is over it, and over which edge.
 final class FloatingHostingView<Content: View>: NSHostingView<Content> {
 
     var onPointerInside: ((Bool) -> Void)?
+    var resizeHint: ResizeHint?
 
     override func acceptsFirstMouse(for event: NSEvent?) -> Bool { true }
 
@@ -88,7 +89,7 @@ final class FloatingHostingView<Content: View>: NSHostingView<Content> {
         }
         addTrackingArea(NSTrackingArea(
             rect: .zero,
-            options: [.mouseEnteredAndExited, .activeAlways, .inVisibleRect],
+            options: [.mouseEnteredAndExited, .mouseMoved, .activeAlways, .inVisibleRect],
             owner: self,
             userInfo: [Self.areaKey: true]
         ))
@@ -97,16 +98,33 @@ final class FloatingHostingView<Content: View>: NSHostingView<Content> {
     override func viewDidEndLiveResize() {
         super.viewDidEndLiveResize()
         (window as? FloatingPanel)?.resizeEnded()
+        resizeHint?.dragEnded()
+    }
+
+    override func mouseMoved(with event: NSEvent) {
+        super.mouseMoved(with: event)
+        updateResizeHint(at: event)
+    }
+
+    private func updateResizeHint(at event: NSEvent) {
+        guard let resizeHint, let window else { return }
+        guard window.isResizable else { return resizeHint.pointerLeft() }
+        resizeHint.pointerMoved(to: convert(event.locationInWindow, from: nil), in: bounds.size)
     }
 
     override func mouseEntered(with event: NSEvent) {
         super.mouseEntered(with: event)
-        if event.trackingArea?.userInfo?[Self.areaKey] != nil { onPointerInside?(true) }
+        guard event.trackingArea?.userInfo?[Self.areaKey] != nil else { return }
+        onPointerInside?(true)
+        updateResizeHint(at: event)
     }
 
     override func mouseExited(with event: NSEvent) {
         super.mouseExited(with: event)
-        if event.trackingArea?.userInfo?[Self.areaKey] != nil { onPointerInside?(false) }
+        guard event.trackingArea?.userInfo?[Self.areaKey] != nil else { return }
+        onPointerInside?(false)
+        // The pointer outruns the edge it drags.
+        if !inLiveResize { resizeHint?.pointerLeft() }
     }
 
     private static var areaKey: String { "FloatingHostingView.pointer" }

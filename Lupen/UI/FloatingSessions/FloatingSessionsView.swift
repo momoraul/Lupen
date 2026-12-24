@@ -10,6 +10,7 @@ import SwiftUI
 /// The list: every open session at the chosen level.
 struct FloatingSessionsView: View {
     let model: FloatingSessionsModel
+    let resizeHint: ResizeHint
     let onContentHeight: (CGFloat) -> Void
     let onCountsWidth: (CGFloat) -> Void
     let onCountsClick: () -> Void
@@ -36,7 +37,7 @@ struct FloatingSessionsView: View {
             }
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
-        .floatingChrome()
+        .floatingChrome(resizeHint: resizeHint)
         .onChange(of: model.entries, initial: true) { model.entriesChanged() }
         .task(id: drag?.id) { await scrollWhileDragging() }
     }
@@ -202,6 +203,7 @@ struct FloatingSessionsView: View {
 /// One session beside the list, so the status-only list never moves.
 struct FloatingSessionCard: View {
     let model: FloatingSessionsModel
+    let resizeHint: ResizeHint
     let onContentHeight: (CGFloat) -> Void
     let onOpenInLupen: (String) -> Void
 
@@ -245,7 +247,7 @@ struct FloatingSessionCard: View {
             }
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
-        .floatingChrome()
+        .floatingChrome(resizeHint: resizeHint)
         .onChange(of: heights) { onContentHeight(heights.values.reduce(0, +)) }
     }
 }
@@ -259,11 +261,12 @@ private extension View {
 }
 
 private extension View {
-    func floatingChrome() -> some View {
+    func floatingChrome(resizeHint: ResizeHint) -> some View {
         let shape = RoundedRectangle(cornerRadius: FloatingSessionsMetrics.cornerRadius, style: .continuous)
         return background(Color.floatingBackground.opacity(0.97))
             .clipShape(shape)
             .overlay(shape.strokeBorder(Color(nsColor: .separatorColor)))
+            .overlay(ResizeHintOutline(hint: resizeHint))
     }
 }
 

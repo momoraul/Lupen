@@ -35,6 +35,8 @@ final class FloatingSessionsController: NSObject, NSWindowDelegate {
     private var home: NSRect?
     private var isApplyingFrame = false
     private var resize: (start: NSSize, proposed: NSSize)?
+    private let listHint = ResizeHint()
+    private let cardHint = ResizeHint()
 
     static let defaultFrameAutosaveName = "LupenFloatingSessions"
 
@@ -89,6 +91,7 @@ final class FloatingSessionsController: NSObject, NSWindowDelegate {
         )
         let hosting = FloatingHostingView(rootView: FloatingSessionsView(
             model: model,
+            resizeHint: listHint,
             onContentHeight: { [weak self] height in
                 self?.listHeight = height
                 self?.layoutPanel()
@@ -106,6 +109,7 @@ final class FloatingSessionsController: NSObject, NSWindowDelegate {
         ))
         hosting.sizingOptions = []
         hosting.onPointerInside = { [weak self] in self?.pointerChanged($0) }
+        hosting.resizeHint = listHint
         panel.contentView = hosting
 
         let saved = frameAutosaveName.flatMap { UserDefaults.standard.string(forKey: "NSWindow Frame \($0)") }
@@ -211,6 +215,7 @@ final class FloatingSessionsController: NSObject, NSWindowDelegate {
         )
         let hosting = FloatingHostingView(rootView: FloatingSessionCard(
             model: model,
+            resizeHint: cardHint,
             onContentHeight: { [weak self] height in
                 self?.cardHeight = height
                 self?.layoutCard()
@@ -219,6 +224,7 @@ final class FloatingSessionsController: NSObject, NSWindowDelegate {
         ))
         hosting.sizingOptions = []
         hosting.onPointerInside = { [weak self] in self?.pointerChanged($0) }
+        hosting.resizeHint = cardHint
         card.contentView = hosting
         card.delegate = self
         self.card = card
@@ -298,7 +304,16 @@ final class FloatingSessionsController: NSObject, NSWindowDelegate {
     func windowWillResize(_ sender: NSWindow, to frameSize: NSSize) -> NSSize {
         let pane = pane(of: sender)
         resize = (start: resize?.start ?? sender.frame.size, proposed: frameSize)
-        return FloatingSessionsPrefs.limited(frameSize, of: pane, contentHeight: contentHeight(of: pane))
+        let size = FloatingSessionsPrefs.limited(frameSize, of: pane, contentHeight: contentHeight(of: pane))
+        showLimit(proposed: frameSize, limited: size, on: sender === card ? cardHint : listHint)
+        return size
+    }
+
+    /// Only for the edges that are dragged: a new width changes the height too.
+    private func showLimit(proposed: NSSize, limited: NSSize, on hint: ResizeHint) {
+        let stopsWidth = !hint.edges.isDisjoint(with: .horizontal) && proposed.width != limited.width
+        let stopsHeight = !hint.edges.isDisjoint(with: .vertical) && proposed.height != limited.height
+        hint.dragged(isAtLimit: stopsWidth || stopsHeight)
     }
 
     func windowDidResize(_ notification: Notification) {
