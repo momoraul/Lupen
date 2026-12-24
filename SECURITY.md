@@ -12,19 +12,27 @@ independently and report issues with the right context.
 Lupen only reads files under:
 
 - `~/.claude/projects/**/*.jsonl` — Claude Code's per-session transcript log
+- `~/.claude/sessions/*.json` — which sessions are open and whether they are
+  working or waiting, read while a surface that lists open sessions is in use.
+  The `.key` files beside them hold credentials and are never opened.
+- The `.git/HEAD` file of the folders those sessions run in — the branch name,
+  read only while **Settings ▸ Floating Sessions** shows branches (off by
+  default). Lupen runs no git command and opens no other file there, except the
+  `.git` file through which a worktree names its `HEAD`.
 
-That directory is opened **read-only**. New entries are picked up via
+The transcript directory is opened **read-only**. New entries are picked up via
 `DispatchSource.makeFileSystemObjectSource(.extend)` — the same kernel
 primitive `tail -f` uses — so there is no polling, no full re-read on
 every tick, and no fan-out to other paths.
 
 Lupen does not read:
 
-- Other Claude Code state (`~/.claude/settings.json`, agents, skills,
+- Other Claude Code state (`~/.claude/settings.json`, agents, your skills,
   commands, conversations outside `projects/`)
-- macOS Keychain, browser cookies, or any other app's data
-- Any path outside `~/.claude/projects/` and Lupen's own support folder
-  (see §2)
+- Browser cookies, any other app's data, or anything in the macOS Keychain
+  except the one key Lupen makes for replies (see §2)
+- Any path outside `~/.claude/projects/`, `~/.claude/sessions/*.json`, the branch file above, Lupen's own support folder
+  and its reply plugin (see §2)
 
 ## 2. What Lupen writes
 
@@ -47,6 +55,34 @@ Lupen writes only to its own data and preference locations:
 
 Lupen does not write back into `~/.claude/projects/`. The transcript
 log stays read-only from Lupen's side.
+
+### Replying to a session (off by default)
+
+**Settings ▸ Floating Sessions ▸ Install Reply Plugin** adds one folder,
+`~/.claude/skills/lupen-bridge/`, and **Remove** deletes it again. Nothing is
+written there before you press the button, and `settings.json` is not touched.
+The folder is a Claude Code plugin that every session you open loads. Twice a
+second it looks for a message in `~/Library/Application Support/Lupen/replies/`
+(readable by you alone) and enters it as your next prompt. The files are deleted
+as soon as they are read.
+
+Claude Code treats such a prompt as your own words, so a "yes" sent this way can
+approve an action. A program that could write messages could approve things in
+your name, a Claude session included. Each message is therefore signed with a
+P-256 key made at installation:
+
+- The private key is a login-Keychain item that macOS opens only for the app
+  that made it. The plugin folder holds the public key, and the plugin has
+  `/usr/bin/openssl` verify every message before it is used.
+- A message counts for one session in one terminal, once, for 15 seconds. If the
+  session does not take it within 5 seconds, Lupen withdraws it. Lupen sends
+  nothing on its own and never retries.
+
+This does not protect against a program that edits the plugin folder itself, or
+one that can type into your terminal. Either could act in your name without
+Lupen. The published releases run with Apple's Hardened Runtime, which keeps
+other programs from loading code into Lupen and reaching its key that way. A
+build you make from source does not.
 
 ## 3. Network behaviour: zero
 
