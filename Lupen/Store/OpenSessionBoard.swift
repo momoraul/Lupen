@@ -58,6 +58,11 @@ final class OpenSessionBoard {
     @ObservationIgnored private var refreshTask: Task<Void, Never>?
     @ObservationIgnored private var needsRefresh = false
     @ObservationIgnored private var isStarted = false
+    /// The dashboard may show another source. Open sessions are Claude Code's
+    /// all the same, and its index goes on in the background.
+    @ObservationIgnored private var knownSource: SQLiteConversationSource?
+    @ObservationIgnored private var importDelayedChanges: ((String?) -> Void)?
+    @ObservationIgnored private var knownSessions: [String: Session] = [:]
 
     init(
         store: AppStateStore,
@@ -91,12 +96,22 @@ final class OpenSessionBoard {
 
     /// All of an answer, as it was written.
     func text(of answer: SessionOverview.Answer, in entry: Entry) async -> String? {
-        guard let source else { return nil }
+        guard let source = claudeCodeSource() else { return nil }
         return await loader.text(of: answer, sessionId: entry.scopedSessionId, source: source)
     }
 
-    private var source: SQLiteConversationSource? {
-        store.sqliteConversationSource.flatMap { $0.provider == .claudeCode ? $0 : nil }
+    private func claudeCodeSource() -> SQLiteConversationSource? {
+        if let current = store.sqliteConversationSource, current.provider == .claudeCode,
+           // Another folder of Claude Code's does not hold the open sessions.
+           knownSource == nil || current.sourceId == ProviderKind.claudeCode.rawValue {
+            knownSource = current
+            importDelayedChanges = store.importDelayedChanges
+        }
+        return knownSource
+    }
+
+    private var isIndexOnScreen: Bool {
+        store.sqliteConversationSource.map { $0.sourceId == knownSource?.sourceId } ?? false
     }
 
     /// A name someone gave the session, then what the sidebar calls it, then
@@ -135,7 +150,14 @@ final class OpenSessionBoard {
         Task { [weak self] in
             // The status can change a moment before the line is written.
             try? await Task.sleep(for: .seconds(1))
-            for session in turned { self?.store.importDelayedChanges?(session.sessionId) }
+            guard let self else { return }
+            _ = claudeCodeSource()
+            for session in turned { importDelayedChanges?(session.sessionId) }
+            // An index that is not on screen does not tell when it has changed.
+            for delay in [2, 5] where !isIndexOnScreen {
+                try? await Task.sleep(for: .seconds(delay))
+                refresh()
+            }
         }
     }
 
@@ -193,14 +215,15 @@ final class OpenSessionBoard {
 
     private func loadEntries() async -> [Entry]? {
         guard case .sessions(let sessions) = listing else { return nil }
-        let source = source
+        let source = claudeCodeSource()
         let openIds = Set(sessions.map(\.sessionId))
         let indexed = Dictionary(
             store.sessions.lazy
                 .filter { $0.provider == .claudeCode && openIds.contains($0.rawSessionId) }
                 .map { ($0.rawSessionId, $0) },
             uniquingKeysWith: { first, _ in first }
-        )
+        ).merging(knownSessions.filter { openIds.contains($0.key) }) { current, _ in current }
+        knownSessions = indexed
         var entries: [Entry] = []
         for session in sessions {
             var overview: SessionOverview?
