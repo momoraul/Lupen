@@ -116,7 +116,9 @@ final class SessionOverviewViewController: NSViewController {
         let fillsWidth = stack.trailingAnchor.constraint(
             equalTo: documentView.trailingAnchor, constant: -Self.horizontalInset
         )
-        fillsWidth.priority = .defaultHigh
+        // With the maximum below, anything stronger than what holds the split
+        // view and the window caps the width of the window.
+        fillsWidth.priority = NSLayoutConstraint.Priority(NSLayoutConstraint.Priority.defaultLow.rawValue - 1)
         NSLayoutConstraint.activate([
             scrollView.topAnchor.constraint(equalTo: container.topAnchor),
             scrollView.leadingAnchor.constraint(equalTo: container.leadingAnchor),
