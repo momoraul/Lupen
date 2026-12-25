@@ -112,33 +112,17 @@ final class FloatingSessionsController: NSObject, NSWindowDelegate {
         hosting.resizeHint = listHint
         panel.contentView = hosting
 
-        let saved = frameAutosaveName.flatMap { UserDefaults.standard.string(forKey: "NSWindow Frame \($0)") }
-        let restored = frameAutosaveName.map { panel.setFrameUsingName($0) } ?? false
-        if !restored, let visible = NSScreen.main?.visibleFrame {
+        let isRestored = frameAutosaveName.map { panel.restoreFrame(autosaveName: $0) } ?? false
+        if !isRestored, let visible = NSScreen.main?.visibleFrame {
             panel.setFrameTopLeftPoint(NSPoint(
                 x: visible.maxX - width - Self.screenMargin, y: visible.maxY - Self.screenMargin
             ))
-        }
-        if let frameAutosaveName { panel.setFrameAutosaveName(frameAutosaveName) }
-        // AppKit brings a restored window to the display that has the focus.
-        if let frame = saved.flatMap({ Self.frame(saved: $0, on: NSScreen.screens.map(\.frame)) }) {
-            panel.setFrame(frame, display: false)
         }
         home = panel.frame
         // Only now: AppKit reports a restored frame like one the user dragged.
         panel.delegate = self
         self.panel = panel
         return panel
-    }
-
-    /// - Parameter saved: `NSWindow.frameDescriptor`, the frame followed by its
-    ///   screen.
-    /// - Returns: nil when no screen covers the frame any more.
-    static func frame(saved: String, on screens: [NSRect]) -> NSRect? {
-        let numbers = saved.split(separator: " ").compactMap { Double($0) }
-        guard numbers.count == 8 else { return nil }
-        let frame = NSRect(x: numbers[0], y: numbers[1], width: numbers[2], height: numbers[3])
-        return screens.contains { $0.contains(frame) } ? frame : nil
     }
 
     private func layoutPanel() {

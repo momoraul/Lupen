@@ -17,6 +17,8 @@ final class DashboardWindowController: NSWindowController, NSWindowDelegate {
     /// pane arrangement from it. Injectable so a test run neither reads nor
     /// writes the developer's real window state.
     private let defaults: UserDefaults
+    /// Frame autosave bypasses `defaults`; nil turns it off.
+    private let frameAutosaveName: String?
     private let detailWindowFrameAutosaveName: String?
     /// nil hides the sidebar's Open now group.
     private let openSessionBoard: OpenSessionBoard?
@@ -30,6 +32,7 @@ final class DashboardWindowController: NSWindowController, NSWindowDelegate {
         expandedGroupsStorage: ExpandedGroupsStorage = ExpandedGroupsStorage(),
         autoSelectFirstSessionOnShow: Bool = true,
         defaults: UserDefaults = .standard,
+        frameAutosaveName: String? = DashboardWindow.defaultFrameAutosaveName,
         detailWindowFrameAutosaveName: String? = DetailPaneWindowController.defaultFrameAutosaveName,
         openLogsAction: @escaping () -> Void,
         autoSelectAction: @escaping (DashboardSplitViewController) -> Void = { splitVC in
@@ -42,6 +45,7 @@ final class DashboardWindowController: NSWindowController, NSWindowDelegate {
         self.expandedGroupsStorage = expandedGroupsStorage
         self.autoSelectFirstSessionOnShow = autoSelectFirstSessionOnShow
         self.defaults = defaults
+        self.frameAutosaveName = frameAutosaveName
         self.detailWindowFrameAutosaveName = detailWindowFrameAutosaveName
         self.openLogsAction = openLogsAction
         self.autoSelectAction = autoSelectAction
@@ -64,6 +68,8 @@ final class DashboardWindowController: NSWindowController, NSWindowDelegate {
             )
             let window = DashboardWindow()
             window.contentViewController = splitVC
+            let isRestored = frameAutosaveName.map { window.restoreFrame(autosaveName: $0) } ?? false
+            if !isRestored { window.center() }
             window.delegate = self
             window.onOpenLogs = { [openLogsAction] in
                 openLogsAction()
