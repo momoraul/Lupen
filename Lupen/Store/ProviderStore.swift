@@ -1589,7 +1589,7 @@ extension ProviderStore: ImportWriting {
         of requests: [StoreRequestRow], sourceId: Int64, db: Database
     ) throws {
         for request in requests where !request.isSidechain {
-            try db.execute(
+            try db.executeCached(
                 sql: """
                     INSERT INTO request_membership (
                         source_file_id, session_id, request_id, model,
@@ -1861,7 +1861,7 @@ extension ProviderStore: ImportWriting {
             // session was never wrong; only its lifecycle was fragile). Single-
             // count is preserved (still one row); clean imports never CONFLICT,
             // so this is a no-op there.
-            try db.execute(
+            try db.executeCached(
                 sql: """
                     INSERT INTO requests (
                         id, session_id, source_file_id, timestamp, model, message_id,
@@ -1885,7 +1885,7 @@ extension ProviderStore: ImportWriting {
                 ]
             )
         case .turn(let turn):
-            try db.execute(
+            try db.executeCached(
                 sql: """
                     INSERT INTO turns (
                         session_id, id, source_file_id, ordinal, start_time, end_time,
@@ -1915,7 +1915,7 @@ extension ProviderStore: ImportWriting {
                 ]
             )
         case .step(let step):
-            try db.execute(
+            try db.executeCached(
                 sql: """
                     INSERT INTO steps (
                         session_id, turn_id, uuid, source_file_id, ordinal, kind,
@@ -1933,7 +1933,7 @@ extension ProviderStore: ImportWriting {
                 ]
             )
         case .subagentLink(let link):
-            try db.execute(
+            try db.executeCached(
                 sql: """
                     INSERT INTO subagent_links (
                         session_id, source_file_id, link_kind, agent_id,
@@ -1957,7 +1957,7 @@ extension ProviderStore: ImportWriting {
                 ]
             )
         case .parentLink(let parentLink):
-            try db.execute(
+            try db.executeCached(
                 sql: """
                     INSERT INTO parent_links (session_id, uuid, parent_uuid, source_file_id)
                     VALUES (?,?,?,?)
@@ -1966,7 +1966,7 @@ extension ProviderStore: ImportWriting {
                 arguments: [parentLink.sessionId, parentLink.uuid, parentLink.parentUuid, sourceId]
             )
         case .diagnostic(let diagnostic):
-            try db.execute(
+            try db.executeCached(
                 sql: """
                     INSERT INTO diagnostics (
                         source_file_id, session_id, severity, category,
@@ -1980,7 +1980,7 @@ extension ProviderStore: ImportWriting {
                 ]
             )
         case .rawLocator(let locator):
-            try db.execute(
+            try db.executeCached(
                 sql: """
                     INSERT INTO raw_locators (
                         session_id, owner_kind, owner_id, source_file_id,
@@ -1994,7 +1994,7 @@ extension ProviderStore: ImportWriting {
                 ]
             )
         case .skill(let skill):
-            try db.execute(
+            try db.executeCached(
                 sql: """
                     INSERT INTO skills (session_id, turn_id, source_file_id, skill_name)
                     VALUES (?,?,?,?)
@@ -2003,7 +2003,7 @@ extension ProviderStore: ImportWriting {
                 arguments: [skill.sessionId, skill.turnId, sourceId, skill.skillName]
             )
         case .codexSourceLabel(let label):
-            try db.execute(
+            try db.executeCached(
                 sql: """
                     INSERT INTO codex_source_labels
                         (session_id, source_file_id, source_identity_key, label)
@@ -2013,7 +2013,7 @@ extension ProviderStore: ImportWriting {
                 arguments: [label.sessionId, sourceId, label.sourceIdentityKey, label.label]
             )
         case .searchEntry(let entry):
-            try db.execute(
+            try db.executeCached(
                 sql: """
                     INSERT INTO search_fts (session_id, turn_id, step_uuid, kind, content, source_file_id)
                     VALUES (?,?,?,?,?,?)
@@ -2490,5 +2490,13 @@ extension ProviderStore: ImportWriting {
                 ]
             )
         }
+    }
+}
+
+private extension Database {
+    /// For the statements that run once per row. Preparing one costs about
+    /// as much as inserting a row with it.
+    func executeCached(sql: String, arguments: StatementArguments) throws {
+        try cachedStatement(sql: sql).execute(arguments: arguments)
     }
 }
