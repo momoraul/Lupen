@@ -130,6 +130,10 @@ final class ProviderIndexCoordinator: @unchecked Sendable {
     /// What the last scan found, by path. nil unless that scan was complete:
     /// changed files can only be looked at alone when the rest is known.
     private var inventory: [String: FileDiscovery.DiscoveredFile]?
+    /// Both are touched on `queue` only.
+    private lazy var recentFiles = RecentFiles(window: configuration.livePace.recentWindow)
+    /// The generation that the next look at them belongs to.
+    private var scheduledRecentCheck: UInt64?
     private let idleGroup = DispatchGroup()
     /// 5.2b: consecutive scan/unit failures classified as storage
     /// failures (vanished/corrupt DB file, foreign rebuild of the same
@@ -336,6 +340,7 @@ final class ProviderIndexCoordinator: @unchecked Sendable {
             let sources = try store.allSourceFiles()
             let pendingUnits = enqueueUnits(from: sources, generation: generation)
             prioritizeQueued(owning: touchedPaths, in: sources)
+            followRecentFiles(among: sources, generation: generation)
             let coverage = try store.coverage()
             guard let sink = metadataScanEventSink(
                 generation: generation,
@@ -413,9 +418,16 @@ final class ProviderIndexCoordinator: @unchecked Sendable {
 
     /// Imports what this session changed while it was resting.
     func endRest(sessionRawId: String) {
-        withState {
+        let generation = withState {
             live.endRest(sessionRawId, now: Date())
             schedulePass()
+            return lifecycleGeneration
+        }
+        // The event for its last change may still be on its way.
+        queue.async { [weak self] in self?.lookAtFiles(ofSession: sessionRawId, generation: generation) }
+        // A turn that starts is known a moment before its prompt is written.
+        queue.asyncAfter(deadline: .now() + configuration.livePace.recentCheckInterval) { [weak self] in
+            self?.lookAtFiles(ofSession: sessionRawId, generation: generation)
         }
     }
 
@@ -488,6 +500,7 @@ final class ProviderIndexCoordinator: @unchecked Sendable {
                 let sources = try store.allSourceFiles()
                 let pendingUnits = enqueueUnits(from: sources, generation: generation)
                 prioritizeQueued(owning: Set(changed.keys), in: sources)
+                followRecentFiles(among: sources, generation: generation)
                 if pendingUnits > 0, isCurrent(generation) {
                     emit(.liveChangesQueued(provider: source.provider, pendingUnits: pendingUnits))
                 }
@@ -508,6 +521,50 @@ final class ProviderIndexCoordinator: @unchecked Sendable {
             noteFailureAndRecoverIfPersistent(error, generation: generation)
             pump()
         }
+    }
+
+    // MARK: - Changes without events
+
+    private func followRecentFiles(among sources: [StoreSourceFile], generation: UInt64) {
+        guard case .claude = source else { return }
+        recentFiles.follow(sources, now: Date())
+        scheduleRecentCheck(generation: generation)
+    }
+
+    private func scheduleRecentCheck(generation: UInt64) {
+        guard !recentFiles.fingerprints.isEmpty, scheduledRecentCheck != generation, isCurrent(generation) else {
+            return
+        }
+        scheduledRecentCheck = generation
+        queue.asyncAfter(deadline: .now() + configuration.livePace.recentCheckInterval) { [weak self] in
+            guard let self, scheduledRecentCheck == generation else { return }
+            scheduledRecentCheck = nil
+            lookAtRecentFiles(generation: generation)
+        }
+    }
+
+    private func lookAtRecentFiles(generation: UInt64) {
+        guard isCurrent(generation) else { return }
+        // nil: a full scan is on its way and looks at all of it.
+        if let inventory = withState({ inventory }) {
+            let found = recentFiles.look(isKnown: { inventory[$0] != nil }, now: Date())
+            withState {
+                live.add(found.changed)
+                if found.hasNewFile { live.requireFullScan() }
+                schedulePass()
+            }
+        }
+        scheduleRecentCheck(generation: generation)
+    }
+
+    private func lookAtFiles(ofSession sessionRawId: String, generation: UInt64) {
+        guard case .claude(let projects) = source, isCurrent(generation),
+              let sources = try? store.sourceFiles(sessionRawId: sessionRawId) else { return }
+        recentFiles.add(sources)
+        if sources.isEmpty, let path = FileDiscovery().transcriptPath(ofSession: sessionRawId, in: projects) {
+            withState { if inventory?[path] == nil { live.requireFullScan() } }
+        }
+        lookAtRecentFiles(generation: generation)
     }
 
     /// Puts the sessions that just changed ahead of the backlog.

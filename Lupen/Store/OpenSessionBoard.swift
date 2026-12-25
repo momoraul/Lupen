@@ -116,7 +116,8 @@ final class OpenSessionBoard {
             before.map { ($0.sessionId, $0.activity == .working) }, uniquingKeysWith: { first, _ in first }
         )
         let turned = after.filter { session in
-            wasWorking[session.sessionId].map { $0 != (session.activity == .working) } ?? false
+            // One that has just been opened may be at work already.
+            (wasWorking[session.sessionId] ?? false) != (session.activity == .working)
         }
         guard !turned.isEmpty else { return }
         Task { [weak self] in

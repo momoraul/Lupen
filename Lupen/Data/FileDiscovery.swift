@@ -113,6 +113,14 @@ struct FileDiscovery {
         return DiscoveryResult(files: results, failures: failures)
     }
 
+    /// The file named after the session, without reading what else there is.
+    func transcriptPath(ofSession sessionId: String, in projectsDir: URL) -> String? {
+        let root = projectsDir.standardizedFileURL.path
+        let projects = (try? FileManager.default.contentsOfDirectory(atPath: root)) ?? []
+        return projects.lazy.map { "\(root)/\($0)/\(sessionId).jsonl" }
+            .first(where: FileManager.default.fileExists)
+    }
+
     /// Real Claude Code layout (Apr 2026):
     ///
     /// ```

@@ -22,11 +22,14 @@ struct LiveChanges {
         /// the other, each with a redraw of the UI.
         var tailRestFactor: Double = 20
         var longestRest: TimeInterval = 120
-        /// Every pass that finds something redraws the UI from the index,
-        /// which costs the main thread about 0.2s on a large one.
+        /// Every pass that finds something reads the whole session list
+        /// again, about 0.2s on a large index.
         var passInterval: TimeInterval = 2
         /// Catches a change that no event told us about.
         var fullScanInterval: TimeInterval = 300
+        /// The same, sooner, for files written to within `recentWindow`.
+        var recentCheckInterval: TimeInterval = 5
+        var recentWindow: TimeInterval = 600
     }
 
     private let pace: Pace
