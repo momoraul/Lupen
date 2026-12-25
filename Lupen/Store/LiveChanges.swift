@@ -30,6 +30,8 @@ struct LiveChanges {
         /// The same, sooner, for files written to within `recentWindow`.
         var recentCheckInterval: TimeInterval = 5
         var recentWindow: TimeInterval = 600
+        /// How long to wait for space on a full disk.
+        var fullDiskInterval: TimeInterval = 60
     }
 
     private let pace: Pace

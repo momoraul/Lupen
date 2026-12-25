@@ -142,6 +142,8 @@ final class ProviderIndexCoordinator: @unchecked Sendable {
     /// underneath the pool and rescans.
     private var consecutiveStorageFailures = 0
     private let storageFailureRecoveryThreshold = 3
+    /// When to look for space again. nil unless the disk was full.
+    private var fullDiskRetry: Date?
 
     init(source: ProviderIndexSource, store: ProviderStore) {
         self.source = source
@@ -451,6 +453,7 @@ final class ProviderIndexCoordinator: @unchecked Sendable {
         live = LiveChanges(pace: configuration.livePace)
         scheduledPass = nil
         inventory = nil
+        fullDiskRetry = nil
     }
 
     /// Call with `stateLock` held.
@@ -470,7 +473,7 @@ final class ProviderIndexCoordinator: @unchecked Sendable {
             guard isRunning, lifecycleGeneration == generation, scheduledPass == time else { return nil }
             scheduledPass = nil
             // A full scan is on its way and looks at all of it.
-            guard pendingMetadataScanRequests == 0 else { return nil }
+            guard pendingMetadataScanRequests == 0, fullDiskRetry == nil else { return nil }
             let now = Date()
             guard !live.isFullScanDue(now: now) else {
                 enqueueFullScan()
@@ -756,7 +759,10 @@ final class ProviderIndexCoordinator: @unchecked Sendable {
             // existing "rescan owns retries" contract. Cancellation is
             // NOT an error path (G13) — cancelled sources stay
             // `incomplete` and re-queue freely.
-            try? store.markUnimportedSourcesFailed(sessionRawId: sessionRawId)
+            // Neither is a full disk: the file is as good as it was.
+            if !ProviderDatabase.isDiskFull(error) {
+                try? store.markUnimportedSourcesFailed(sessionRawId: sessionRawId)
+            }
             emit(.unitFailed(
                 provider: source.provider,
                 sessionRawId: sessionRawId,
@@ -778,6 +784,7 @@ final class ProviderIndexCoordinator: @unchecked Sendable {
     /// logs. Non-storage failures reset nothing here — they stay
     /// per-unit problems owned by the next rescan.
     private func noteFailureAndRecoverIfPersistent(_ error: Error, generation: UInt64) {
+        if ProviderDatabase.isDiskFull(error) { return waitForDiskSpace(generation: generation) }
         guard ProviderDatabase.isStorageFailure(error) else { return }
         let shouldRecover: Bool = withState {
             consecutiveStorageFailures += 1
@@ -815,6 +822,29 @@ final class ProviderIndexCoordinator: @unchecked Sendable {
             context: "Store"
         )
         requestRescan()
+    }
+
+    /// Everything that is queued would fail as well, after reading its files.
+    private func waitForDiskSpace(generation: UInt64) {
+        let retry = Date().addingTimeInterval(configuration.livePace.fullDiskInterval)
+        withState {
+            guard isRunning, lifecycleGeneration == generation else { return }
+            fullDiskRetry = retry
+            hasCompleteMetadataScan = false
+            inventory = nil
+            selectedQueue.removeAll()
+            todayQueue.removeAll()
+            backfillQueue.removeAll()
+            pendingIds.removeAll()
+        }
+        queue.asyncAfter(deadline: .now() + configuration.livePace.fullDiskInterval) { [weak self] in
+            guard let self else { return }
+            withState {
+                guard lifecycleGeneration == generation, fullDiskRetry == retry else { return }
+                fullDiskRetry = nil
+                enqueueFullScan()
+            }
+        }
     }
 
     private func emitIdleIfDrained() {

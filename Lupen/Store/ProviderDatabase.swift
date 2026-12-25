@@ -215,12 +215,18 @@ final class ProviderDatabase: @unchecked Sendable {
         guard let databaseError = error as? DatabaseError else { return false }
         switch databaseError.resultCode.primaryResultCode {
         case .SQLITE_IOERR, .SQLITE_CORRUPT, .SQLITE_NOTADB,
-             .SQLITE_CANTOPEN, .SQLITE_FULL, .SQLITE_PERM,
+             .SQLITE_CANTOPEN, .SQLITE_PERM,
              .SQLITE_READONLY, .SQLITE_MISUSE:
             return true
         default:
             return false
         }
+    }
+
+    /// Not a storage failure: what is stored is fine, and building it again
+    /// would take the same space.
+    static func isDiskFull(_ error: Error) -> Bool {
+        (error as? DatabaseError)?.resultCode.primaryResultCode == .SQLITE_FULL
     }
 
     /// Last-resort recovery for a persistently failing pool: close it
