@@ -1400,7 +1400,9 @@ final class SessionListViewController: NSViewController, NSOutlineViewDataSource
                 let newRow = outlineView.row(forItem: node)
                 if newRow >= 0 {
                     let newRowY = outlineView.rect(ofRow: newRow).origin.y
-                    let targetOrigin = NSPoint(x: savedScrollOrigin.x, y: newRowY - offset)
+                    // A session that has just opened moves up to the first group,
+                    // where there is not that much above it.
+                    let targetOrigin = NSPoint(x: savedScrollOrigin.x, y: max(0, newRowY - offset))
                     scrollView.contentView.scroll(to: targetOrigin)
                     scrollView.reflectScrolledClipView(scrollView.contentView)
                     scheduleActiveDotInvalidation()
