@@ -746,8 +746,8 @@ struct StoreImportedSession: Sendable {
     let links: [Link]
     /// A file of this session holds lines of another session as well.
     let sharesFiles: Bool
-    /// The price tables its requests were priced with. nil: not priced yet.
-    let pricingVersions: Set<Int?>
+    /// A request of it has no price yet, or one from an older table.
+    let hasStaleCosts: Bool
 }
 
 /// The end of a session, read again from some turn on.

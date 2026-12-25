@@ -230,7 +230,7 @@ protocol ImportWriting: Sendable {
     /// pricing-table revision (or never finalized), and those with a row
     /// left without a cost that the table can price by now — the background
     /// recompute work list after a rates change.
-    func sessionIdsWithStaleCosts(pricingVersion: Int) throws -> [String]
+    func sessionIdsWithStaleCosts() throws -> [String]
 
     /// Sources modified at/after `date` that still await import
     /// (pending/metadata/incomplete). Zero ⇒ the range's numbers are

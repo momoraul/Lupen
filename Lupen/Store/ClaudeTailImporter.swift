@@ -80,7 +80,7 @@ struct ClaudeTailImporter {
               session.shell.firstPrompt != nil, session.shell.cachedTitle != nil, !session.turns.isEmpty
         else { throw NeedsFullImport.neverImported }
         guard unit.files.contains(where: { sourceByPath[Self.path(of: $0)]?.parseState != .imported }),
-              session.pricingVersions.isSubset(of: [PricingTable.version])
+              !session.hasStaleCosts
         else { throw NeedsFullImport.nothingNew }
         let sourceIds = Set(session.sources.compactMap(\.id))
         guard !session.sharesFiles, session.lines.allSatisfy({ sourceIds.contains($0.sourceId) }),

@@ -9,10 +9,10 @@ import Foundation
 
 /// Phase 2.6 cost finalize pass. Runs once per completed session scope
 /// — never per line — because long-context pricing needs every request
-/// of the session (`CostCalculator.calculateCosts` two-pass: any
-/// request pushing a model over its long-context threshold reprices
-/// the model session-wide). Stamps `pricing_version` so a
-/// `PricingTable.version` bump turns into a background recompute work
+/// of the session (`CostCalculator.calculateCosts` two-pass: for GPT-5.4
+/// and 5.5, any request over the long-context threshold reprices the
+/// model session-wide). Stamps `pricing_version` so a change to
+/// `PricingTable.version(for:)` turns into a background recompute work
 /// list (`sessionIdsWithStaleCosts`) instead of silent staleness, and
 /// carries per-request `cost_confidence` through.
 struct SessionCostFinalizer: Sendable {
@@ -32,7 +32,7 @@ struct SessionCostFinalizer: Sendable {
             return StoreRequestCostUpdate(
                 id: row.id,
                 finalCostUSD: cost?.totalCostUSD,
-                pricingVersion: PricingTable.version,
+                pricingVersion: PricingTable.version(for: row.model),
                 costConfidence: CostConfidence.perRequest(model: row.model, cost: cost).rawValue
             )
         }

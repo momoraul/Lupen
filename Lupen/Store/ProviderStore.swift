@@ -1681,9 +1681,12 @@ extension ProviderStore: ImportWriting {
                         """,
                     arguments: [rawId, sessionId]
                 ) ?? false,
-                pricingVersions: Set(try all(
-                    "SELECT DISTINCT pricing_version FROM requests WHERE session_id = ?"
-                ) { $0[0] })
+                hasStaleCosts: try all(
+                    "SELECT DISTINCT model, pricing_version FROM requests WHERE session_id = ?"
+                ) { row -> Bool in
+                    let version: Int? = row[1]
+                    return version != PricingTable.version(for: row[0])
+                }.contains(true)
             )
         }
     }
@@ -2414,21 +2417,23 @@ extension ProviderStore: ImportWriting {
         }
     }
 
-    func sessionIdsWithStaleCosts(pricingVersion: Int) throws -> [String] {
+    func sessionIdsWithStaleCosts() throws -> [String] {
         let candidates = try database.pool.read { db in
             try Row.fetchAll(
                 db,
                 sql: """
-                    SELECT DISTINCT session_id, pricing_version IS NOT :version AS outdated, model, speed
+                    SELECT DISTINCT session_id, model, speed, pricing_version,
+                        cost_confidence IS ? AS lacks_cost
                     FROM requests
-                    WHERE pricing_version IS NOT :version OR cost_confidence = :unavailable
                     """,
-                arguments: ["version": pricingVersion, "unavailable": CostConfidence.unavailable.rawValue]
+                arguments: [CostConfidence.unavailable.rawValue]
             )
         }
         let stale = candidates.filter { row in
-            if row["outdated"] { return true }
-            guard let model: String = row["model"] else { return false }
+            let model: String? = row["model"]
+            let version: Int? = row["pricing_version"]
+            if version != PricingTable.version(for: model) { return true }
+            guard let model, row["lacks_cost"] else { return false }
             return PricingTable.canPrice(model: model, speed: row["speed"])
         }
         return Set(stale.map { $0["session_id"] as String }).sorted()

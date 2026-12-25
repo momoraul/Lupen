@@ -13,10 +13,9 @@ struct ModelRates: Sendable {
     let longContextOutputMultiplier: Double
     /// Whether one over-threshold request pulls every other request for
     /// this model in the same session into long-context pricing.
-    /// Anthropic prices Haiku 5.5 strictly per request — "earlier
-    /// requests keep the prices they were billed at" — and so does OpenAI
-    /// GPT-6.3 Astra. The other OpenAI entries have been applied
-    /// session-wide since the gpt-5.5 rollout.
+    /// Only GPT-5.4 and 5.5 are priced that way ("for the full session").
+    /// OpenAI's later models charge it "for the full request", and so does
+    /// Anthropic: "earlier requests keep the prices they were billed at".
     let longContextAppliesSessionWide: Bool
 
     init(
@@ -30,7 +29,7 @@ struct ModelRates: Sendable {
         longContextInputThreshold: Int? = nil,
         longContextInputMultiplier: Double = 1,
         longContextOutputMultiplier: Double = 1,
-        longContextAppliesSessionWide: Bool = true
+        longContextAppliesSessionWide: Bool = false
     ) {
         self.inputPerMTok = inputPerMTok
         self.outputPerMTok = outputPerMTok
@@ -147,7 +146,8 @@ enum PricingTable {
     /// the old version, so two kinds of entry go in without one: rates that
     /// match what the fallback already charged (Opus 5.6, Sonnet 5.6), and a
     /// model that had no cost at all (GPT-6.3 Astra), whose sessions
-    /// `sessionIdsWithStaleCosts` finds on its own.
+    /// `sessionIdsWithStaleCosts` finds on its own. When only a few models
+    /// changed, `revisedModels` keeps the other sessions out of it.
     /// v2: claude-fable-5 + claude-opus-4-8 entries; fable tier fallback
     ///     (fable requests had been $0/unavailable — no tier prefix matched).
     /// v3: gpt-5.6 family (sol/terra/luna), flat rate with no long-context
@@ -173,6 +173,27 @@ enum PricingTable {
     ///     2026-07-30 and 2026-08-21 and added a >272k tier the original
     ///     entries said did not exist.
     static let version = 6
+
+    /// Models that changed after `version`, and the revision their rows carry
+    /// instead. The next `version` has to pass the numbers here, and then the
+    /// list can go.
+    ///
+    /// v7: the over-272K rate counts per request, as OpenAI publishes it for
+    ///     GPT-5.6 and GPT-6. One long request had been putting every other
+    ///     request of its model in the session on the long rate as well.
+    private static let revisedModels: [String: Int] = Dictionary(
+        uniqueKeysWithValues: [
+            "gpt-5.6-sol", "gpt-5.6-terra", "gpt-5.6-luna",
+            "gpt-6-astra", "gpt-6-astra-law", "gpt-6-rosalind", "gpt-6-cyber", "gpt-6-sol", "gpt-6-luna",
+            "gpt-6.1-sol", "gpt-6.1-terra",
+            "gpt-6.2-astra", "gpt-6.2-astra-law", "gpt-6.2-sol"
+        ].map { ($0, 7) }
+    )
+
+    /// The revision a row of this model is up to date with.
+    static func version(for model: String?) -> Int {
+        max(version, model.flatMap { revisedModels[$0] } ?? version)
+    }
 
     // Logging routed through `LoggerService.shared.logFromAnyThread`
     // so the in-app Diagnostics window picks it up alongside the
@@ -345,16 +366,14 @@ enum PricingTable {
         // prompt length "counts all of its input tokens, including cache
         // reads and cache writes" (what `promptInputTokenCount` sums), and
         // "each request is priced on its own ... earlier requests keep the
-        // prices they were billed at" — hence per-request, not session-wide,
-        // unlike the OpenAI long-context entries.
+        // prices they were billed at" — hence per-request, not session-wide.
         "claude-haiku-5-5": ModelRates(
             inputPerMTok: 0.10, outputPerMTok: 0.50,
             cacheWrite5mPerMTok: 0.125, cacheWrite1hPerMTok: 0.20, cacheReadPerMTok: 0.01,
             fastInputPerMTok: nil, fastOutputPerMTok: nil,
             longContextInputThreshold: 100_000,
             longContextInputMultiplier: 5,
-            longContextOutputMultiplier: 5,
-            longContextAppliesSessionWide: false
+            longContextOutputMultiplier: 5
         ),
         "claude-haiku-4-5": ModelRates(
             inputPerMTok: 1.00, outputPerMTok: 5.00,
@@ -430,18 +449,14 @@ enum PricingTable {
         // instead of approximately-right. Pre-registering is the only
         // mitigation available, and it paid off for Astra in v5.
         // developers.openai.com/api/docs/pricing
-        //
-        // 6.3 Astra (rates verified 2026-12-25): "Above 272,000 input tokens,
-        // long-context rates apply to the entire request", so the requests
-        // around it keep the base rates.
+        // (6.3 Astra verified 2026-12-25.)
         "gpt-6.3-astra": openAIRates(
             input: 8.00,
             cachedInput: 0.40,
             output: 40.00,
             longContextInputThreshold: 272_000,
             longContextInputMultiplier: 2,
-            longContextOutputMultiplier: 1.5,
-            longContextAppliesSessionWide: false
+            longContextOutputMultiplier: 1.5
         ),
         "gpt-6.3-astra-law": openAIRates(
             input: 8.00,
@@ -449,8 +464,7 @@ enum PricingTable {
             output: 40.00,
             longContextInputThreshold: 272_000,
             longContextInputMultiplier: 2,
-            longContextOutputMultiplier: 1.5,
-            longContextAppliesSessionWide: false
+            longContextOutputMultiplier: 1.5
         ),
         "gpt-6.3-astra-healthcare": openAIRates(
             input: 8.00,
@@ -458,8 +472,7 @@ enum PricingTable {
             output: 40.00,
             longContextInputThreshold: 272_000,
             longContextInputMultiplier: 2,
-            longContextOutputMultiplier: 1.5,
-            longContextAppliesSessionWide: false
+            longContextOutputMultiplier: 1.5
         ),
         "gpt-6.2-astra": openAIRates(
             input: 8.00,
@@ -570,11 +583,11 @@ enum PricingTable {
         // 2026-08-05 changelog already describes long-context 5.6
         // requests. Terra and luna appear in no local row at all.
         //
-        // Sol's price is promotional "until November 30, 2026" on the
-        // pricing page and "at least through November 21" in the
-        // changelog, with no successor rate published — the same
-        // limitation, pointed forward. Re-check in early December.
-        // (Verified 2026-11-19.)
+        // Sol's $4/$20 was a promotion "until November 30, 2026", and the
+        // pricing page is back at $5/$0.50/$30 (checked 2026-12-25). The
+        // same limitation, pointed forward: the promotional rate stays
+        // because every local row but those 19 falls inside the promotion,
+        // the last one on 2026-11-07.
         "gpt-5.6-sol": openAIRates(
             input: 4.00,
             cachedInput: 0.40,
@@ -606,7 +619,8 @@ enum PricingTable {
             output: 30.00,
             longContextInputThreshold: 272_000,
             longContextInputMultiplier: 2,
-            longContextOutputMultiplier: 1.5
+            longContextOutputMultiplier: 1.5,
+            longContextAppliesSessionWide: true
         ),
         "gpt-5.5-pro": openAIRates(
             input: 30.00,
@@ -614,7 +628,8 @@ enum PricingTable {
             output: 180.00,
             longContextInputThreshold: 272_000,
             longContextInputMultiplier: 2,
-            longContextOutputMultiplier: 1.5
+            longContextOutputMultiplier: 1.5,
+            longContextAppliesSessionWide: true
         ),
         "gpt-5.4": openAIRates(
             input: 2.50,
@@ -622,7 +637,8 @@ enum PricingTable {
             output: 15.00,
             longContextInputThreshold: 272_000,
             longContextInputMultiplier: 2,
-            longContextOutputMultiplier: 1.5
+            longContextOutputMultiplier: 1.5,
+            longContextAppliesSessionWide: true
         ),
         "gpt-5.4-mini": openAIRates(input: 0.75, cachedInput: 0.075, output: 4.50),
         "gpt-5.4-nano": openAIRates(input: 0.20, cachedInput: 0.02, output: 1.25),
@@ -632,7 +648,8 @@ enum PricingTable {
             output: 180.00,
             longContextInputThreshold: 272_000,
             longContextInputMultiplier: 2,
-            longContextOutputMultiplier: 1.5
+            longContextOutputMultiplier: 1.5,
+            longContextAppliesSessionWide: true
         ),
     ]
 
@@ -673,7 +690,7 @@ enum PricingTable {
         longContextInputThreshold: Int? = nil,
         longContextInputMultiplier: Double = 1,
         longContextOutputMultiplier: Double = 1,
-        longContextAppliesSessionWide: Bool = true
+        longContextAppliesSessionWide: Bool = false
     ) -> ModelRates {
         ModelRates(
             inputPerMTok: input,

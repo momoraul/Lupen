@@ -476,9 +476,7 @@ final class SQLiteFirstStartup: @unchecked Sendable {
         let store = coordinator.store
         let coordinator = self.coordinator
         DispatchQueue.global(qos: .utility).async { [weak self] in
-            guard let stale = try? store.sessionIdsWithStaleCosts(
-                pricingVersion: PricingTable.version
-            ), !stale.isEmpty else { return }
+            guard let stale = try? store.sessionIdsWithStaleCosts(), !stale.isEmpty else { return }
             Task { @MainActor [weak self] in
                 guard let self else { return }
                 let fresh = stale.filter { !self.staleCostRequeueAttempted.contains($0) }
@@ -486,7 +484,7 @@ final class SQLiteFirstStartup: @unchecked Sendable {
                 self.staleCostRequeueAttempted.formUnion(fresh)
                 LoggerService.shared.logFromAnyThread(
                     .info,
-                    "Re-importing \(fresh.count) session(s) priced at an old pricing-table version (now v\(PricingTable.version))",
+                    "Re-importing \(fresh.count) session(s) with costs from an older pricing table",
                     context: "Store"
                 )
                 for scopedId in fresh {
