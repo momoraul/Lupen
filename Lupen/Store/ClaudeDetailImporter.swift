@@ -402,7 +402,8 @@ struct ClaudeDetailImporter: Sendable {
             }
 
             switch outcome {
-            case .entry(let entry):
+            case .entry(var entry):
+                entry.rawJSON = Data()
                 if parse.primaryRawSessionId == nil {
                     parse.primaryRawSessionId = entry.sessionId
                 }

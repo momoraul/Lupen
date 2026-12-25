@@ -26,7 +26,8 @@ struct RichEntry: Sendable, Equatable, Codable {
     let blocks: [RichContentBlock]
 
     /// Original JSONL line, kept for the Raw tab.
-    let rawJSON: Data
+    /// Empty where a reader has no use for it and many entries to hold.
+    var rawJSON: Data
 
     /// `true` if this is a Claude Code auto-injected **image source meta** entry
     /// (a user entry whose only content is `[Image source: /path]` text).
