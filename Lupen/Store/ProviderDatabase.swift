@@ -265,6 +265,9 @@ final class ProviderDatabase: @unchecked Sendable {
     private static func makePool(at fileURL: URL) throws -> DatabasePool {
         var configuration = Configuration()
         configuration.busyMode = .timeout(5.0)
+        // The session list is read by four at once; the default of five would
+        // leave the views waiting for a free one.
+        configuration.maximumReaderCount = 8
         // DatabasePool activates WAL journaling itself; nothing to add.
         return try DatabasePool(path: fileURL.path, configuration: configuration)
     }

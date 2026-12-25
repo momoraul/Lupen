@@ -7,6 +7,7 @@
 
 import Foundation
 import GRDB
+import Synchronization
 
 /// GRDB-backed implementation of every repository contract over one
 /// provider's index database. The only type that touches GRDB rows; the
@@ -2181,8 +2182,42 @@ extension ProviderStore: ImportWriting {
     /// session-list cells. One GROUP BY over requests plus one over
     /// subagent_links, merged by session id. Confidence tallies mirror
     /// `CostConfidence.evaluate` (Codex only; Claude renders exact).
+    ///
+    /// Read in slices side by side: a session's requests lie scattered over the
+    /// file, and with a cold disk cache a single reader waits for one page after
+    /// another, for seconds on a large index.
     func sessionListAggregates() throws -> [String: StoreSessionListAggregate] {
-        try database.pool.read { db in
+        let ids = try database.pool.read { db in
+            try String.fetchAll(db, sql: "SELECT id FROM sessions ORDER BY id")
+        }
+        let count = Self.aggregateSliceCount
+        let cuts = ids.count < count ? [] : (1..<count).map { ids[ids.count * $0 / count] }
+        let slices = Mutex<[Result<[String: StoreSessionListAggregate], Error>]>([])
+        DispatchQueue.concurrentPerform(iterations: cuts.count + 1) { index in
+            let slice = Result {
+                try sessionListAggregates(
+                    from: index == 0 ? nil : cuts[index - 1], to: index == cuts.count ? nil : cuts[index]
+                )
+            }
+            slices.withLock { $0.append(slice) }
+        }
+        return try slices.withLock { $0 }.reduce(into: [:]) { all, slice in
+            all.merge(try slice.get()) { first, _ in first }
+        }
+    }
+
+    private static let aggregateSliceCount = 4
+
+    /// Those of the sessions with `lower <= id < upper`.
+    private func sessionListAggregates(
+        from lower: String?, to upper: String?
+    ) throws -> [String: StoreSessionListAggregate] {
+        var conditions: [String] = []
+        if lower != nil { conditions.append("session_id >= ?") }
+        if upper != nil { conditions.append("session_id < ?") }
+        let filter = conditions.isEmpty ? "" : "WHERE " + conditions.joined(separator: " AND ")
+        let arguments = StatementArguments([lower, upper].compactMap(\.self))
+        return try database.pool.read { db in
             var bySession: [String: StoreSessionListAggregate] = [:]
             let usageRows = try Row.fetchAll(
                 db,
@@ -2196,8 +2231,10 @@ extension ProviderStore: ImportWriting {
                            SUM(CASE WHEN cost_confidence = 'unavailable' THEN 1 ELSE 0 END) AS unavailable_count,
                            GROUP_CONCAT(DISTINCT model) AS models
                     FROM requests
+                    \(filter)
                     GROUP BY session_id
-                    """
+                    """,
+                arguments: arguments
             )
             for row in usageRows {
                 let sessionId: String = row["session_id"]
@@ -2217,7 +2254,12 @@ extension ProviderStore: ImportWriting {
             }
             let linkRows = try Row.fetchAll(
                 db,
-                sql: "SELECT session_id, COUNT(*) AS link_count FROM subagent_links GROUP BY session_id"
+                sql: """
+                    SELECT session_id, COUNT(*) AS link_count FROM subagent_links
+                    \(filter)
+                    GROUP BY session_id
+                    """,
+                arguments: arguments
             )
             for row in linkRows {
                 let sessionId: String = row["session_id"]
