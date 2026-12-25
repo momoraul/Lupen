@@ -78,7 +78,8 @@ final class SQLiteFirstStartup: @unchecked Sendable {
     /// it read is not shown over a newer one. Main-actor access only.
     private var startedRefreshes = 0
     private var shownRefresh = 0
-    /// The event being applied. Main-actor access only.
+    /// The step being taken: an event being applied, or a first read.
+    /// Main-actor access only.
     private var applying: Task<Void, Never>?
     private var refreshScheduled = false
     private var rescanScheduled = false
@@ -105,9 +106,10 @@ final class SQLiteFirstStartup: @unchecked Sendable {
     private static let routineUnitLimit = 20
     /// Plan 3.5: provider switch = projection swap. An inactive driver
     /// keeps scanning/importing its database but never writes into
-    /// `AppStateStore`; activating it re-projects instantly from SQLite.
-    /// Main-actor access only.
+    /// `AppStateStore`; activating it shows what it showed last and reads
+    /// again in the background. Main-actor access only.
     private var isProjectionActive = true
+    private var lastShown: Projection?
     private var metadataInventoryIncomplete = false
     private var didRecordSidebarReady = false
     /// The issue counts that `ParseDiagnostics` shows. Main-actor access only.
@@ -173,19 +175,11 @@ final class SQLiteFirstStartup: @unchecked Sendable {
             // finishes — a daily launch must not hold the sidebar blank
             // behind tens of thousands of file stats. A fresh index has
             // no rows yet; it becomes ready at the first scan completion.
-            if appStore.hasInitialData {
-                self.refreshSessionsNow()
-                self.serveWarmIndex()
-            } else {
-                self.applying = Task { @MainActor [weak self] in
-                    await self?.refreshSessions(force: true)
-                    self?.serveWarmIndex()
-                }
-            }
+            self.serveIndexInBackground()
         }
         coordinator.start { [weak self] event in
             Task { @MainActor [weak self] in
-                self?.applyInTurn(event)
+                self?.inTurn { await $0.apply(event) }
             }
         }
         if isFileWatchingEnabled {
@@ -195,11 +189,15 @@ final class SQLiteFirstStartup: @unchecked Sendable {
     }
 
     @MainActor
-    private func serveWarmIndex() {
-        guard isProjectionActive, let appStore, !appStore.sessions.isEmpty else { return }
-        appStore.hasInitialData = true
-        appStore.isLoading = false
-        recordSidebarReadyIfNeeded(appStore: appStore, pendingUnits: nil)
+    private func serveIndexInBackground() {
+        inTurn {
+            await $0.refreshSessions(force: true)
+            guard $0.isProjectionActive, let appStore = $0.appStore,
+                  $0.didFinishIndexing || !appStore.sessions.isEmpty else { return }
+            appStore.hasInitialData = true
+            appStore.isLoading = false
+            $0.recordSidebarReadyIfNeeded(appStore: appStore, pendingUnits: nil)
+        }
     }
 
     func stop() {
@@ -223,21 +221,23 @@ final class SQLiteFirstStartup: @unchecked Sendable {
 
     // MARK: - Projection swap (plan 3.5)
 
-    /// Makes this driver the one rendering into `AppStateStore` and
-    /// re-projects immediately — the swap is a pair of SQLite reads,
-    /// never a parse.
+    /// Makes this driver the one rendering into `AppStateStore`. Never reads
+    /// while the caller waits: with a cold disk cache that takes seconds.
     @MainActor
     func activateProjection() {
         isProjectionActive = true
         installConversationSource()
         shownIssues = nil   // The other driver has shown its own since.
-        refreshSessionsNow()
         guard let appStore else { return }
-        appStore.hasInitialData = true
-        appStore.isLoading = false
+        if let lastShown {
+            appStore.sessions = lastShown.sessions
+            appStore.sessionListAggregates = lastShown.aggregates
+            appStore.isLoading = false
+        }
         if metadataInventoryIncomplete {
             presentIncompleteMetadataState(on: appStore)
         }
+        serveIndexInBackground()
     }
 
     /// Background indexing continues; only the store writes stop.
@@ -311,14 +311,11 @@ final class SQLiteFirstStartup: @unchecked Sendable {
     @MainActor
     private func resetProjectionForRebuild() {
         didFinishIndexing = false
-        guard isProjectionActive, let appStore else { return }
-        appStore.sessions = []
-        appStore.sessionListAggregates = [:]
-        appStore.diagnostics.restore(.empty)
-        shownIssues = nil
+        lastShown = nil
         shownRefresh = startedRefreshes   // One that is reading still has the old rows.
-        appStore.sqliteTodayUsage = nil
-        appStore.isLoading = true
+        guard isProjectionActive, let appStore else { return }
+        appStore.clearProjection()
+        shownIssues = nil
         var progress = LaunchProgress()
         progress.phase = .scanningFiles
         progress.startedAt = Date()
@@ -516,10 +513,10 @@ final class SQLiteFirstStartup: @unchecked Sendable {
     /// One event after another, although each may wait for a read: what an
     /// event says about the progress never shows before its rows do.
     @MainActor
-    private func applyInTurn(_ event: ProviderIndexEvent) {
+    private func inTurn(_ step: @escaping @MainActor (SQLiteFirstStartup) async -> Void) {
         applying = Task { @MainActor [weak self, applying] in
             await applying?.value
-            await self?.apply(event)
+            if let self { await step(self) }
         }
     }
 
@@ -692,17 +689,6 @@ final class SQLiteFirstStartup: @unchecked Sendable {
         }
     }
 
-    /// Reads while the caller waits. For a switch, which must not leave the
-    /// other source's rows under this one's name.
-    @MainActor
-    private func refreshSessionsNow() {
-        guard isProjectionActive else { return }
-        let refresh = beginRefresh()
-        show(
-            Projection(store: coordinator.store, provider: provider, shownIssues: shownIssues), of: refresh
-        )
-    }
-
     /// Reads in the background. All sessions together take some tenths of a
     /// second, seconds at launch, and this runs after each import while a
     /// session is at work.
@@ -735,6 +721,7 @@ final class SQLiteFirstStartup: @unchecked Sendable {
     func show(_ projection: Projection?, of refresh: Int) {
         guard isProjectionActive, refresh > shownRefresh, let projection, let appStore else { return }
         shownRefresh = refresh
+        lastShown = projection
         appStore.sessions = projection.sessions
         appStore.sessionListAggregates = projection.aggregates
         if let diagnostics = projection.diagnostics {

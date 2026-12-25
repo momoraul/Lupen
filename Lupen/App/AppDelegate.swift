@@ -497,8 +497,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation {
 
     /// Plan 3.5: provider switch = projection swap. The target
     /// provider's driver is created on first use and merely re-projects
-    /// afterwards (a pair of SQLite reads — never a parse); all other
-    /// drivers keep importing with their store writes muted.
+    /// afterwards (SQLite reads in the background — never a parse); all
+    /// other drivers keep importing with their store writes muted.
     private func sqliteFirstActivate(provider: ProviderKind, codexHome: URL?) {
         guard let store else { return }
         let resolvedRoot: URL

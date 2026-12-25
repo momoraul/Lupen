@@ -190,11 +190,24 @@ final class AppStateStore: @unchecked Sendable {
     /// selection all agree.
     func setActiveSourceForProjectionSwap(_ source: SessionSource) {
         if activeSource != source {
-            // A newly selected source may need a new driver. Do not leave the
-            // previous source's index available during that activation gap.
+            // A newly selected source may need a new driver and is read in the
+            // background. Nothing of the previous one may pass for its own
+            // meanwhile, and the sidebar cannot tell two sources of one kind apart.
             sqliteConversationSource = nil
+            clearProjection()
+            hasInitialData = false
+            loadingProgress = ""
         }
         activeSource = source
+    }
+
+    /// Leaves nothing of an index on screen until a driver shows one again.
+    func clearProjection() {
+        sessions = []
+        sessionListAggregates = [:]
+        sqliteTodayUsage = nil
+        diagnostics.restore(.empty)
+        isLoading = true
     }
 
     /// Public entry point for the active source usage audit. The source and its

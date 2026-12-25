@@ -1142,7 +1142,9 @@ final class SessionListViewController: NSViewController, NSOutlineViewDataSource
         let revealId = pendingRevealSessionId.flatMap { id in
             sessionsVisibleInCurrentMode.contains { $0.id == id } ? id : nil
         }
-        let selectionToRestore = revealId ?? (providerModeChanged
+        // The rows of a source come some time after the switch to it.
+        let isFirstListAfterSwitch = providerModeChanged || pendingAutoSelectProvider == activeProvider
+        let selectionToRestore = revealId ?? (isFirstListAfterSwitch
             ? selectedSessionIdByProvider[activeProvider]
             : previousSelectionId)
         let prefersOpenRow = revealId != nil || (previousSelection?.isOpenRow ?? false)
@@ -1291,6 +1293,9 @@ final class SessionListViewController: NSViewController, NSOutlineViewDataSource
         let restoredSelection = restoreSelection(sessionId: selectionToRestore)
         let didReveal = restoredSelection && revealId != nil
         if didReveal { pendingRevealSessionId = nil }
+        // Selected once; a later reload must not reopen a group that was
+        // collapsed over the selection.
+        if restoredSelection { pendingAutoSelectProvider = nil }
         // After the scroll restoration below, which knows nothing of reveals.
         defer {
             if didReveal { outlineView.scrollRowToVisible(outlineView.selectedRow) }
