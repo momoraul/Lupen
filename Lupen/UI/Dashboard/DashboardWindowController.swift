@@ -68,8 +68,7 @@ final class DashboardWindowController: NSWindowController, NSWindowDelegate {
             )
             let window = DashboardWindow()
             window.contentViewController = splitVC
-            let isRestored = frameAutosaveName.map { window.restoreFrame(autosaveName: $0) } ?? false
-            if !isRestored { window.center() }
+            if !window.restoreFrame(autosaveName: frameAutosaveName) { window.center() }
             window.delegate = self
             window.onOpenLogs = { [openLogsAction] in
                 openLogsAction()

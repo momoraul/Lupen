@@ -9,12 +9,17 @@ import AppKit
 
 extension NSWindow {
     /// Puts the window where it was left, and remembers where it goes from now
-    /// on. To be called once the content is set, which resizes the window.
+    /// on. To be called once the content is set, which resizes the window, and
+    /// once an `NSWindowController` has the window, which clears the name.
     ///
+    /// - Parameter autosaveName: nil neither restores nor remembers.
     /// - Returns: false when nothing was saved under that name.
-    func restoreFrame(autosaveName: String) -> Bool {
+    func restoreFrame(autosaveName: String?) -> Bool {
+        guard let autosaveName else { return false }
         let saved = UserDefaults.standard.string(forKey: "NSWindow Frame \(autosaveName)")
-        let isRestored = setFrameUsingName(autosaveName)
+        // Without `force`, a window that cannot be resized may stay on a display
+        // that is gone.
+        let isRestored = setFrameUsingName(autosaveName, force: true)
         setFrameAutosaveName(autosaveName)
         // AppKit brings a restored window to the display that has the focus,
         // and shrinks it to fit there. A toolbar is left out of the saved height,

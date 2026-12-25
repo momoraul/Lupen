@@ -12,6 +12,8 @@ import AppKit
 @MainActor
 final class ManageSessionsWindowController: NSWindowController, NSWindowDelegate {
 
+    static let defaultFrameAutosaveName = "ManageSessionsWindow"
+
     private let store: ManageStore
 
     init(
@@ -22,7 +24,8 @@ final class ManageSessionsWindowController: NSWindowController, NSWindowDelegate
         contextProvider: @escaping @MainActor (SessionSource) -> ManageProviderContext?,
         requestRescan: @escaping @MainActor (SessionSource) -> Void,
         rebuildIndex: @escaping @MainActor (SessionSource) -> Void,
-        hasLiveDriver: @escaping @MainActor (SessionSource) -> Bool
+        hasLiveDriver: @escaping @MainActor (SessionSource) -> Bool,
+        frameAutosaveName: String? = defaultFrameAutosaveName
     ) {
         let store = ManageStore(
             source: source,
@@ -44,12 +47,11 @@ final class ManageSessionsWindowController: NSWindowController, NSWindowDelegate
         window.title = "Manage Sessions & Storage"
         window.isReleasedWhenClosed = false
         window.minSize = NSSize(width: 820, height: 520)
-        window.center()
-        window.setFrameAutosaveName("ManageSessionsWindow")
         window.contentViewController = ManageViewController(store: store)
 
         super.init(window: window)
         window.delegate = self
+        if !window.restoreFrame(autosaveName: frameAutosaveName) { window.center() }
     }
 
     @available(*, unavailable) required init?(coder: NSCoder) { fatalError() }

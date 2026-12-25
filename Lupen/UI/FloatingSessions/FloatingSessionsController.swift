@@ -112,8 +112,7 @@ final class FloatingSessionsController: NSObject, NSWindowDelegate {
         hosting.resizeHint = listHint
         panel.contentView = hosting
 
-        let isRestored = frameAutosaveName.map { panel.restoreFrame(autosaveName: $0) } ?? false
-        if !isRestored, let visible = NSScreen.main?.visibleFrame {
+        if !panel.restoreFrame(autosaveName: frameAutosaveName), let visible = NSScreen.main?.visibleFrame {
             panel.setFrameTopLeftPoint(NSPoint(
                 x: visible.maxX - width - Self.screenMargin, y: visible.maxY - Self.screenMargin
             ))

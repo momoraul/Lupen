@@ -22,6 +22,8 @@ import SwiftUI
 @MainActor
 final class PreferencesWindowController: NSWindowController, NSWindowDelegate {
 
+    static let defaultFrameAutosaveName = "PreferencesWindow"
+
     private let settings: AppSettings
     private let scroller = PreferencesForm.Scroller()
 
@@ -31,7 +33,8 @@ final class PreferencesWindowController: NSWindowController, NSWindowDelegate {
         onClearCacheAndReparse: @escaping () -> Void,
         onCheckIndexIntegrity: @escaping () -> Void,
         statuslineService: StatuslineConnectionService? = nil,
-        sessionReplies: SessionReplies? = nil
+        sessionReplies: SessionReplies? = nil,
+        frameAutosaveName: String? = defaultFrameAutosaveName
     ) {
         self.settings = settings
 
@@ -48,7 +51,6 @@ final class PreferencesWindowController: NSWindowController, NSWindowDelegate {
         // other secondary window in the app.
         window.isReleasedWhenClosed = false
         window.center()
-        window.setFrameAutosaveName("PreferencesWindow")
 
         super.init(window: window)
         window.delegate = self
@@ -68,6 +70,7 @@ final class PreferencesWindowController: NSWindowController, NSWindowDelegate {
         // disappearing auto-resizes the window cleanly.
         hosting.sizingOptions = [.preferredContentSize]
         window.contentViewController = hosting
+        _ = window.restoreFrame(autosaveName: frameAutosaveName)
     }
 
     @available(*, unavailable)
