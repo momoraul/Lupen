@@ -34,8 +34,8 @@ enum ChapterGrouping {
 
         for (index, term) in terms.enumerated() {
             let isVague = term.map { $0.wordCount < 2 } ?? false
-            if let last = groups.last, term != nil, terms[last.lead] != nil,
-               isVague || isSameWork(index, as: last) {
+            if let last = groups.last, let term, terms[last.lead] != nil,
+               term.all.isEmpty || isSameWork(index, as: last) {
                 groups[groups.count - 1].members = last.members.lowerBound..<(index + 1)
             } else if groups.count > 1, groups[groups.count - 1].members.count <= interludeLength,
                       terms[groups[groups.count - 1].lead] != nil,
