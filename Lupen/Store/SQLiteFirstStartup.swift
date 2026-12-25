@@ -173,11 +173,14 @@ final class SQLiteFirstStartup: @unchecked Sendable {
             // finishes — a daily launch must not hold the sidebar blank
             // behind tens of thousands of file stats. A fresh index has
             // no rows yet; it becomes ready at the first scan completion.
-            self.refreshSessionsNow()
-            if !appStore.sessions.isEmpty {
-                appStore.hasInitialData = true
-                appStore.isLoading = false
-                self.recordSidebarReadyIfNeeded(appStore: appStore, pendingUnits: nil)
+            if appStore.hasInitialData {
+                self.refreshSessionsNow()
+                self.serveWarmIndex()
+            } else {
+                self.applying = Task { @MainActor [weak self] in
+                    await self?.refreshSessions(force: true)
+                    self?.serveWarmIndex()
+                }
             }
         }
         coordinator.start { [weak self] event in
@@ -189,6 +192,14 @@ final class SQLiteFirstStartup: @unchecked Sendable {
             startWatching()
         }
         observeWallClock()
+    }
+
+    @MainActor
+    private func serveWarmIndex() {
+        guard isProjectionActive, let appStore, !appStore.sessions.isEmpty else { return }
+        appStore.hasInitialData = true
+        appStore.isLoading = false
+        recordSidebarReadyIfNeeded(appStore: appStore, pendingUnits: nil)
     }
 
     func stop() {
@@ -683,7 +694,8 @@ final class SQLiteFirstStartup: @unchecked Sendable {
         }
     }
 
-    /// Reads while the caller waits. For a sidebar that has nothing to show.
+    /// Reads while the caller waits. For a switch, which must not leave the
+    /// other source's rows under this one's name.
     @MainActor
     private func refreshSessionsNow() {
         guard isProjectionActive else { return }
@@ -694,7 +706,8 @@ final class SQLiteFirstStartup: @unchecked Sendable {
     }
 
     /// Reads in the background. All sessions together take some tenths of a
-    /// second, and this runs after each import while a session is at work.
+    /// second, seconds at launch, and this runs after each import while a
+    /// session is at work.
     @MainActor
     private func refreshSessions(force: Bool) async {
         guard isProjectionActive else { return }
