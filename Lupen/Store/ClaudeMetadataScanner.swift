@@ -172,6 +172,10 @@ struct ClaudeMetadataScanner: Sendable {
                     modifiedAt: stat.modifiedAt,
                     fingerprint: fingerprint,
                     parseState: .metadata,
+                    // What the rows still in place were read from.
+                    lineCount: knownByPath[path]?.lineCount,
+                    rejectedLineCount: knownByPath[path]?.rejectedLineCount,
+                    importedAt: knownByPath[path]?.importedAt,
                     sessionRawId: sessionRawId,
                     isSubagent: file.isSubagent,
                     subagentParentRawId: file.subagentParentSessionId,

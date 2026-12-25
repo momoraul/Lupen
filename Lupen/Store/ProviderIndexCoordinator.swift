@@ -638,11 +638,13 @@ final class ProviderIndexCoordinator: @unchecked Sendable {
             switch source {
             case .claude:
                 let started = Date()
+                var outcome: ClaudeDetailImporter.Outcome?
                 defer {
                     withState {
                         if lifecycleGeneration == generation {
                             live.rest(
-                                sessionRawId, paths: sources.map(\.path), importedSince: started, now: Date()
+                                sessionRawId, paths: sources.map(\.path), importedSince: started,
+                                tailOnly: outcome?.tailOffset != nil, now: Date()
                             )
                             schedulePass()
                         }
@@ -653,7 +655,7 @@ final class ProviderIndexCoordinator: @unchecked Sendable {
                 let importer = ClaudeDetailImporter(
                     writer: store, configuration: importerConfiguration
                 )
-                try importer.importUnit(
+                outcome = try importer.importUnit(
                     ClaudeImportUnit.unit(
                         forSessionRawId: sessionRawId, projectPath: nil, sources: sources
                     ),

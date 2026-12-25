@@ -9,6 +9,8 @@ enum JSONLLineReader {
         let data: Data
         let byteOffset: UInt64
         let lineOrdinal: Int
+        /// False for a last line that has no line break yet.
+        var isTerminated = true
     }
 
     private static let chunkSize = 65_536
@@ -101,7 +103,8 @@ enum JSONLLineReader {
             let record = LineRecord(
                 data: stripTrailingCR(lineBuffer),
                 byteOffset: lineStartOffset,
-                lineOrdinal: lineOrdinal
+                lineOrdinal: lineOrdinal,
+                isTerminated: false
             )
             if try !handler(record) {
                 return currentOffset

@@ -199,6 +199,21 @@ protocol ImportWriting: Sendable {
         isCancelled: () -> Bool
     ) throws -> Bool
 
+    /// nil when the index has no such session.
+    func importedSession(rawId: String) throws -> StoreImportedSession?
+
+    /// The parent of each of these lines that has one.
+    func parents(of uuids: Set<String>, sessionId: String) throws -> [String: String]
+
+    /// The lines that name one of these as their parent.
+    func children(of uuids: Set<String>, sessionId: String) throws -> Set<String>
+
+    /// Puts the end of a session in place of what the index has from there
+    /// on, in one transaction. False, with nothing written, when one of its
+    /// requests is stored for another file of the session as well: which of
+    /// the two counts takes both files to tell.
+    func replaceTail(_ tail: StoreSessionTail) throws -> Bool
+
     func setSourceParseState(path: String, state: StoreParseState) throws
 
     func sourceFile(path: String) throws -> StoreSourceFile?

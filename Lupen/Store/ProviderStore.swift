@@ -1572,29 +1572,8 @@ extension ProviderStore: ImportWriting {
         // parent and must NOT inflate its owner rank (the resolver compares
         // main-conversation requestId sets only). Cascade-owned by the
         // source, so the delete above already cleared the old.
-        let billable = payload.requests.filter { !$0.isSidechain }
-        if !billable.isEmpty {
-            try database.pool.write { db in
-                for request in billable {
-                    try db.execute(
-                        sql: """
-                            INSERT INTO request_membership (
-                                source_file_id, session_id, request_id, model,
-                                input_tokens, output_tokens, reasoning_output_tokens,
-                                cache_creation_input_tokens, cache_read_input_tokens,
-                                cache_creation_ephemeral_1h, cache_creation_ephemeral_5m
-                            ) VALUES (?,?,?,?,?,?,?,?,?,?,?)
-                            ON CONFLICT(source_file_id, request_id) DO NOTHING
-                            """,
-                        arguments: [
-                            sourceId, request.sessionId, request.id, request.model,
-                            request.inputTokens, request.outputTokens, request.reasoningOutputTokens,
-                            request.cacheCreationInputTokens, request.cacheReadInputTokens,
-                            request.cacheCreationEphemeral1h, request.cacheCreationEphemeral5m
-                        ]
-                    )
-                }
-            }
+        try database.pool.write { db in
+            try Self.insertMembership(of: payload.requests, sourceId: sourceId, db: db)
         }
 
         var imported = source
@@ -1604,6 +1583,216 @@ extension ProviderStore: ImportWriting {
             try Self.upsertSourceFile(imported, db: db)
         }
         return true
+    }
+
+    private static func insertMembership(
+        of requests: [StoreRequestRow], sourceId: Int64, db: Database
+    ) throws {
+        for request in requests where !request.isSidechain {
+            try db.execute(
+                sql: """
+                    INSERT INTO request_membership (
+                        source_file_id, session_id, request_id, model,
+                        input_tokens, output_tokens, reasoning_output_tokens,
+                        cache_creation_input_tokens, cache_read_input_tokens,
+                        cache_creation_ephemeral_1h, cache_creation_ephemeral_5m
+                    ) VALUES (?,?,?,?,?,?,?,?,?,?,?)
+                    ON CONFLICT(source_file_id, request_id) DO NOTHING
+                    """,
+                arguments: [
+                    sourceId, request.sessionId, request.id, request.model,
+                    request.inputTokens, request.outputTokens, request.reasoningOutputTokens,
+                    request.cacheCreationInputTokens, request.cacheReadInputTokens,
+                    request.cacheCreationEphemeral1h, request.cacheCreationEphemeral5m
+                ]
+            )
+        }
+    }
+
+    // MARK: Tail of a session
+
+    func importedSession(rawId: String) throws -> StoreImportedSession? {
+        let sessionId = ProviderScopedID(provider: .claudeCode, rawSessionId: rawId).value
+        return try database.pool.read { db in
+            guard let shell = try Row.fetchOne(
+                db, sql: "SELECT * FROM sessions WHERE id = ?", arguments: [sessionId]
+            ).map(Self.sessionRow(from:)) else { return nil }
+            func all<T>(_ sql: String, _ make: @escaping (Row) -> T) throws -> [T] {
+                try Array(Row.fetchCursor(db, sql: sql, arguments: [sessionId]).map(make))
+            }
+            return StoreImportedSession(
+                shell: shell,
+                sources: try Row.fetchAll(
+                    db, sql: "SELECT * FROM source_files WHERE session_raw_id = ?", arguments: [rawId]
+                ).map(Self.sourceFileRow(from:)),
+                turns: try all("""
+                    SELECT id, source_file_id, start_time FROM turns
+                    WHERE session_id = ? ORDER BY ordinal
+                    """) { .init(id: $0[0], sourceId: $0[1], startTime: $0[2]) },
+                steps: try all("""
+                    SELECT uuid, turn_id, source_file_id, ordinal, timestamp, kind, request_id, agent_id FROM steps
+                    WHERE session_id = ?
+                    """) {
+                        .init(
+                            uuid: $0[0], turnId: $0[1], sourceId: $0[2], ordinal: $0[3], timestamp: $0[4],
+                            kind: $0[5], requestId: $0[6], agentId: $0[7]
+                        )
+                    },
+                lines: try all("""
+                    SELECT owner_id, source_file_id, byte_offset, byte_length, line_number FROM raw_locators
+                    WHERE session_id = ? AND byte_offset IS NOT NULL
+                    """) {
+                        .init(uuid: $0[0], sourceId: $0[1], byteOffset: $0[2], byteLength: $0[3], number: $0[4])
+                    },
+                links: try all("""
+                    SELECT agent_id, parent_assistant_uuid, workflow_status FROM subagent_links
+                    WHERE session_id = ?
+                    """) { .init(agentId: $0[0], stepUuid: $0[1], workflowStatus: $0[2]) },
+                sharesFiles: try Bool.fetchOne(
+                    db,
+                    sql: """
+                        SELECT EXISTS (
+                            SELECT 1 FROM raw_locators l JOIN source_files f ON f.id = l.source_file_id
+                            WHERE f.session_raw_id = ? AND l.session_id <> ?
+                        )
+                        """,
+                    arguments: [rawId, sessionId]
+                ) ?? false,
+                pricingVersions: Set(try all(
+                    "SELECT DISTINCT pricing_version FROM requests WHERE session_id = ?"
+                ) { $0[0] })
+            )
+        }
+    }
+
+    func parents(of uuids: Set<String>, sessionId: String) throws -> [String: String] {
+        try database.pool.read { db in
+            let statement = try db.makeStatement(
+                sql: "SELECT parent_uuid FROM parent_links WHERE session_id = ? AND uuid = ?"
+            )
+            return try uuids.reduce(into: [:]) { parents, uuid in
+                parents[uuid] = try String.fetchOne(statement, arguments: [sessionId, uuid])
+            }
+        }
+    }
+
+    func children(of uuids: Set<String>, sessionId: String) throws -> Set<String> {
+        try database.pool.read { db in
+            let statement = try db.makeStatement(
+                sql: "SELECT uuid FROM parent_links WHERE session_id = ? AND parent_uuid = ?"
+            )
+            return try uuids.reduce(into: []) { children, uuid in
+                children.formUnion(try String.fetchAll(statement, arguments: [sessionId, uuid]))
+            }
+        }
+    }
+
+    func replaceTail(_ tail: StoreSessionTail) throws -> Bool {
+        let sessionId = tail.shell.id
+        var isReplaced = false
+        try database.pool.writeInTransaction { db in
+            let sourceIds = try tail.parts.map { try Self.upsertSourceFile($0.source, db: db) }
+            for (part, sourceId) in zip(tail.parts, sourceIds) {
+                for request in part.payload.requests where try Bool.fetchOne(
+                    db,
+                    sql: """
+                        SELECT EXISTS (
+                            SELECT 1 FROM requests r JOIN source_files f ON f.id = r.source_file_id
+                            WHERE r.id = ? AND f.id <> ? AND f.session_raw_id = ?
+                        )
+                        """,
+                    arguments: [request.id, sourceId, tail.shell.rawId]
+                ) == true {
+                    return .rollback
+                }
+            }
+            for turnId in tail.replacedTurnIds {
+                try db.execute(
+                    sql: """
+                        DELETE FROM subagent_links WHERE session_id = ?1 AND parent_assistant_uuid IN
+                            (SELECT uuid FROM steps WHERE session_id = ?1 AND turn_id = ?2)
+                        """,
+                    arguments: [sessionId, turnId]
+                )
+                for table in ["steps", "skills"] {
+                    try db.execute(
+                        sql: "DELETE FROM \(table) WHERE session_id = ? AND turn_id = ?",
+                        arguments: [sessionId, turnId]
+                    )
+                }
+                try db.execute(
+                    sql: "DELETE FROM turns WHERE session_id = ? AND id = ?", arguments: [sessionId, turnId]
+                )
+            }
+            try Self.upsertSessionShells([tail.shell], db: db)
+            for (part, sourceId) in zip(tail.parts, sourceIds) {
+                try Self.replaceTail(part, sourceId: sourceId, replacedTurnIds: tail.replacedTurnIds, db: db)
+                // A request that another session has too goes with the file
+                // that was imported last, or it would be gone with the other.
+                try db.execute(
+                    sql: """
+                        UPDATE requests SET source_file_id = ?1
+                        WHERE id IN (SELECT request_id FROM request_membership WHERE source_file_id = ?1)
+                          AND source_file_id NOT IN (SELECT id FROM source_files WHERE session_raw_id = ?2)
+                        """,
+                    arguments: [sourceId, tail.shell.rawId]
+                )
+            }
+            try Self.renumberMovedTurns(sessionId: sessionId, db: db)
+            isReplaced = true
+            return .commit
+        }
+        return isReplaced
+    }
+
+    private static func replaceTail(
+        _ part: StoreSessionTail.Part, sourceId: Int64, replacedTurnIds: Set<String>, db: Database
+    ) throws {
+        for table in ["raw_locators", "diagnostics"] {
+            try db.execute(
+                sql: "DELETE FROM \(table) WHERE source_file_id = ? AND byte_offset >= ?",
+                arguments: [sourceId, part.byteOffset]
+            )
+        }
+        for diagnostic in part.payload.diagnostics where diagnostic.byteOffset == nil {
+            try db.execute(
+                sql: "DELETE FROM diagnostics WHERE source_file_id = ? AND byte_offset IS NULL AND preview IS ?",
+                arguments: [sourceId, diagnostic.preview]
+            )
+        }
+        for request in part.payload.requests {
+            try db.execute(
+                sql: "DELETE FROM requests WHERE id = ? AND source_file_id = ?", arguments: [request.id, sourceId]
+            )
+            try db.execute(
+                sql: "DELETE FROM request_membership WHERE source_file_id = ? AND request_id = ?",
+                arguments: [sourceId, request.id]
+            )
+        }
+        var payload = part.payload
+        // Their prompts are the same as before, so the entries are as well.
+        payload.searchEntries.removeAll { $0.turnId.map(replacedTurnIds.contains) ?? false }
+        for row in payloadRows(payload) {
+            try insert(row, sourceId: sourceId, db: db)
+        }
+        try insertMembership(of: payload.requests, sourceId: sourceId, db: db)
+    }
+
+    private static func renumberMovedTurns(sessionId: String, db: Database) throws {
+        let turns = try Row.fetchAll(
+            db,
+            sql: """
+                SELECT id, ordinal FROM turns WHERE session_id = ?
+                ORDER BY COALESCE(start_time, '\(nullDateSentinel)'), id
+                """,
+            arguments: [sessionId]
+        )
+        for (ordinal, turn) in turns.enumerated() where turn["ordinal"] != ordinal {
+            try db.execute(
+                sql: "UPDATE turns SET ordinal = ? WHERE session_id = ? AND id = ?",
+                arguments: [ordinal, sessionId, turn["id"] as String]
+            )
+        }
     }
 
     /// One payload row, type-erased so `replaceSource` can chunk the
@@ -2094,11 +2283,11 @@ extension ProviderStore: ImportWriting {
                     sql: """
                         UPDATE requests
                         SET final_cost_usd = ?, pricing_version = ?, cost_confidence = ?
-                        WHERE id = ?
+                        WHERE id = ? AND (final_cost_usd, pricing_version, cost_confidence) IS NOT (?, ?, ?)
                         """,
                     arguments: [
-                        update.finalCostUSD, update.pricingVersion,
-                        update.costConfidence, update.id
+                        update.finalCostUSD, update.pricingVersion, update.costConfidence, update.id,
+                        update.finalCostUSD, update.pricingVersion, update.costConfidence
                     ]
                 )
             }

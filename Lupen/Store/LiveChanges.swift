@@ -9,15 +9,18 @@ import Foundation
 
 /// Files that changed while the app runs, and when to look at them.
 ///
-/// Importing a session reads all of it again, so a large one that is being
-/// written to would keep the importer busy without end. After an import the
-/// session rests for a multiple of the time the import took: a small session
-/// stays as live as before, a large one is imported less often.
+/// A session that is being written to would keep the importer busy without
+/// end. So after an import it rests for a multiple of the time the import
+/// took: a small session stays live, a large one is imported less often.
 struct LiveChanges {
 
     struct Pace: Sendable {
         /// Rest, as a multiple of the import that came before it.
         var restFactor: Double = 4
+        /// The same after an import that read the end of the session only.
+        /// Those are so short that the usual multiple would let one follow
+        /// the other, each with a redraw of the UI.
+        var tailRestFactor: Double = 20
         var longestRest: TimeInterval = 120
         /// Every pass that finds something redraws the UI from the index,
         /// which costs the main thread about 0.2s on a large one.
@@ -58,11 +61,14 @@ struct LiveChanges {
     }
 
     /// The session was just imported from `paths` as they were at `started`.
-    mutating func rest(_ sessionRawId: String, paths: [String], importedSince started: Date, now: Date) {
+    mutating func rest(
+        _ sessionRawId: String, paths: [String], importedSince started: Date, tailOnly: Bool = false, now: Date
+    ) {
         rests = rests.filter { $0.value > now }
         for path in paths where !Self.names(in: path).contains(sessionRawId) { owners[path] = sessionRawId }
 
-        let length = min(now.timeIntervalSince(started) * pace.restFactor, pace.longestRest)
+        let factor = tailOnly ? pace.tailRestFactor : pace.restFactor
+        let length = min(now.timeIntervalSince(started) * factor, pace.longestRest)
         // Called for during the import, which may have read too early for it.
         let isCalledFor = max(calls.removeValue(forKey: sessionRawId) ?? .distantPast, callForAll) >= started
         rests[sessionRawId] = length > pace.passInterval && !isCalledFor ? now.addingTimeInterval(length) : nil

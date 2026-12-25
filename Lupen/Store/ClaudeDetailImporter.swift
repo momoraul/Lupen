@@ -111,6 +111,8 @@ struct ClaudeDetailImporter: Sendable {
         /// True when every file of the unit was imported and the unit
         /// session's shell was promoted to `complete`.
         var unitComplete = false
+        /// Where reading the transcript started when only its end was read.
+        var tailOffset: Int64?
     }
 
     let writer: any ImportWriting
@@ -125,6 +127,7 @@ struct ClaudeDetailImporter: Sendable {
     ) throws -> Outcome {
         var outcome = Outcome()
         guard !unit.files.isEmpty else { return outcome }
+        if let tail = importTail(of: unit, isCancelled: isCancelled) { return tail }
 
         // Pass 1: stream-decode every file of the unit.
         var parses: [FileParse] = []
@@ -254,13 +257,14 @@ struct ClaudeDetailImporter: Sendable {
 
     // MARK: - Pass 1: per-file streaming parse
 
-    private struct FileParse {
+    struct FileParse {
         let file: ClaudeImportUnit.SourceFile
         let path: String
         let byteSize: Int64
         let modifiedAt: Date?
         var lineCount = 0
-        var rejectedLineCount = 0
+        /// Ordinals of the lines that could not be used.
+        var rejectedLines: [Int] = []
         var entries: [RichEntry] = []
         var rawParentLinks: [RichEntryDecoder.ParentLink] = []
         var parentLinks: [StoreParentLinkRow] = []
@@ -285,7 +289,7 @@ struct ClaudeDetailImporter: Sendable {
                 modifiedAt: modifiedAt,
                 fingerprint: StoreSourceFingerprint.make(byteSize: byteSize, modifiedAt: modifiedAt),
                 lineCount: lineCount,
-                rejectedLineCount: rejectedLineCount,
+                rejectedLineCount: rejectedLines.count,
                 sessionRawId: file.isSubagent
                     ? (file.subagentParentRawId ?? primaryRawSessionId ?? unit.sessionRawId)
                     : (primaryRawSessionId ?? unit.sessionRawId),
@@ -324,14 +328,24 @@ struct ClaudeDetailImporter: Sendable {
                 ).inserted
             }
         }
+
+        mutating func drop(_ isDropped: (String) -> Bool) {
+            entries.removeAll { isDropped($0.uuid) }
+            parentLinks.removeAll { isDropped($0.uuid) }
+            rawLocators.removeAll { isDropped($0.ownerId) }
+        }
     }
 
-    private struct OriginKey: Hashable {
+    struct OriginKey: Hashable {
         let sessionId: String
         let uuid: String
     }
 
-    private func parseFile(_ file: ClaudeImportUnit.SourceFile) -> FileParse? {
+    /// Reads `file` from the line that starts at `offset`, which is number
+    /// `firstLine` of the file.
+    func parseFile(
+        _ file: ClaudeImportUnit.SourceFile, from offset: Int64 = 0, firstLine: Int = 0
+    ) -> FileParse? {
         guard let values = try? file.url.resourceValues(
             forKeys: [.fileSizeKey, .contentModificationDateKey]
         ), let size = values.fileSize else { return nil }
@@ -342,9 +356,14 @@ struct ClaudeDetailImporter: Sendable {
             byteSize: Int64(size),
             modifiedAt: values.contentModificationDate
         )
+        parse.lineCount = firstLine
         let slugDecoder = JSONDecoder()
 
-        JSONLLineReader.streamLineRecords(from: file.url) { record in
+        JSONLLineReader.streamLineRecords(from: file.url, offset: UInt64(offset)) { read in
+            let record = JSONLLineReader.LineRecord(
+                data: read.data, byteOffset: read.byteOffset,
+                lineOrdinal: firstLine + read.lineOrdinal, isTerminated: read.isTerminated
+            )
             parse.lineCount += 1
 
             if parse.slug == nil,
@@ -395,9 +414,11 @@ struct ClaudeDetailImporter: Sendable {
                     byteLength: Int64(record.data.count),
                     lineNumber: record.lineOrdinal
                 ))
+            case .drop(.malformedJSON) where !record.isTerminated:
+                parse.lineCount -= 1   // Still being written; the next import has it whole.
             case .drop(let rejection):
                 if rejection.severity != .info {
-                    parse.rejectedLineCount += 1
+                    parse.rejectedLines.append(record.lineOrdinal)
                     parse.diagnostics.append(Self.diagnosticRow(
                         rejection, sessionId: header.sessionId, record: record
                     ))
@@ -461,7 +482,7 @@ struct ClaudeDetailImporter: Sendable {
 
     // MARK: - Pass 3a: billable request rows
 
-    private func appendRequestRows(
+    func appendRequestRows(
         parses: [FileParse],
         originByKey: [OriginKey: Int],
         payloads: inout [StoreSourcePayload],
@@ -542,7 +563,7 @@ struct ClaudeDetailImporter: Sendable {
 
     // MARK: - Pass 3b: turns / steps / FTS
 
-    private func appendConversationRows(
+    func appendConversationRows(
         turnsBySession: [String: [Turn]],
         originByKey: [OriginKey: Int],
         linksBySession: [String: [SubAgentLinker.Link]],
@@ -638,7 +659,7 @@ struct ClaudeDetailImporter: Sendable {
 
     // MARK: - Pass 3c: subagent links (parent files only)
 
-    private func appendSubagentLinkRows(
+    func appendSubagentLinkRows(
         parses: [FileParse],
         unit: ClaudeImportUnit,
         turnsBySession: [String: [Turn]],
@@ -800,7 +821,7 @@ struct ClaudeDetailImporter: Sendable {
         }
     }
 
-    private static func scoped(_ rawSessionId: String) -> String {
+    static func scoped(_ rawSessionId: String) -> String {
         ProviderScopedID.normalize(rawSessionId, defaultProvider: .claudeCode)
     }
 }
