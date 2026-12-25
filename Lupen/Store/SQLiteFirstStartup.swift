@@ -219,6 +219,7 @@ final class SQLiteFirstStartup: @unchecked Sendable {
     func activateProjection() {
         isProjectionActive = true
         installConversationSource()
+        shownIssues = nil   // The other driver has shown its own since.
         refreshSessionsNow()
         guard let appStore else { return }
         appStore.hasInitialData = true
