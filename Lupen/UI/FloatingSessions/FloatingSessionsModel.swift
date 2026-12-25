@@ -49,6 +49,8 @@ final class FloatingSessionsModel {
     @ObservationIgnored let openReplySettings: () -> Void
 
     private(set) var expandedId: String?
+    /// Never saved: the list starts without its hidden sessions.
+    private(set) var showsHidden = false
     private(set) var justStartedWaiting: Set<String> = []
     private(set) var deliveries: [String: Delivery] = [:]
     var drafts: [String: String] = [:]
@@ -75,8 +77,18 @@ final class FloatingSessionsModel {
         self.openReplySettings = openReplySettings
     }
 
-    /// Top to bottom.
+    /// Top to bottom, without the hidden ones.
     var entries: [OpenSessionBoard.Entry]? {
+        let hiddenIds = hiddenIds
+        return allEntries?.filter { !hiddenIds.contains($0.id) }
+    }
+
+    var hiddenEntries: [OpenSessionBoard.Entry] {
+        let hiddenIds = hiddenIds
+        return hiddenIds.isEmpty ? [] : (allEntries ?? []).filter { hiddenIds.contains($0.id) }
+    }
+
+    var allEntries: [OpenSessionBoard.Entry]? {
         guard let entries = board.entries else { return nil }
         let prefs = settings.floatingSessions
         if prefs.order.movesOnItsOwn, let held, held.order == prefs.order {
@@ -98,22 +110,21 @@ final class FloatingSessionsModel {
             if newValue {
                 finishTitleEdit(nil)
                 if let expandedId { toggle(expandedId) }
+                showsHidden = false
             }
             settings.floatingSessions.isCollapsed = newValue
         }
     }
 
     var expandedEntry: OpenSessionBoard.Entry? {
-        entries?.first { $0.id == expandedId }
+        allEntries?.first { $0.id == expandedId }
     }
 
-    func count(of state: SessionOverview.State) -> Int {
-        entries?.count { $0.state == state } ?? 0
-    }
-
-    func titles(of state: SessionOverview.State) -> [String] {
+    /// The sessions in a state. The hidden ones are counted on their own.
+    func titles(of state: SessionOverview.State, isHidden: Bool = false) -> [String] {
         let labels = labels
-        return (entries ?? []).filter { $0.state == state }.map { labels[$0.id]?.title ?? $0.title }
+        return (isHidden ? hiddenEntries : entries ?? [])
+            .filter { $0.state == state }.map { labels[$0.id]?.title ?? $0.title }
     }
 
     func toggle(_ id: String) {
@@ -146,13 +157,13 @@ final class FloatingSessionsModel {
         if !isPointerInside, expandedId == nil, titleEdit == nil {
             held = nil
         } else if held?.order != order {
-            held = entries.map { (order, $0.map(\.id)) }
+            held = allEntries.map { (order, $0.map(\.id)) }
         }
     }
 
     /// Puts a session in front of another one, or last.
     func move(_ id: String, before nextId: String?) {
-        guard var sessions = entries?.map(\.session),
+        guard var sessions = allEntries?.map(\.session),
               let from = sessions.firstIndex(where: { $0.id == id }) else { return }
         let session = sessions.remove(at: from)
         sessions.insert(session, at: sessions.firstIndex { $0.id == nextId } ?? sessions.endIndex)
@@ -179,12 +190,48 @@ final class FloatingSessionsModel {
         if places != settings.floatingSessions.places { settings.floatingSessions.places = places }
     }
 
+    // MARK: - Hiding
+
+    private var hiddenIds: Set<String> {
+        let hidden = settings.floatingSessions.hidden
+        guard !hidden.isEmpty, let sessions = board.entries?.map(\.session) else { return [] }
+        return Set(SessionArrangement.updatedHidden(hidden, for: sessions, now: Date()).map(\.sessionId))
+    }
+
+    func hide(_ id: String) {
+        guard let session = allEntries?.first(where: { $0.id == id })?.session else { return }
+        if expandedId == id { toggle(id) }
+        settings.floatingSessions.hidden = SessionArrangement.hiding(session, in: settings.floatingSessions.hidden)
+    }
+
+    func show(_ id: String) {
+        guard let session = allEntries?.first(where: { $0.id == id })?.session else { return }
+        settings.floatingSessions.hidden = SessionArrangement.showing(session, in: settings.floatingSessions.hidden)
+        if hiddenEntries.isEmpty { showsHidden = false }
+    }
+
+    func setShowsHidden(_ showsHidden: Bool) {
+        if !showsHidden {
+            let hiddenIds = hiddenIds
+            if let titleEdit, hiddenIds.contains(titleEdit.id) { finishTitleEdit(nil) }
+            if let expandedId, hiddenIds.contains(expandedId) { toggle(expandedId) }
+        }
+        self.showsHidden = showsHidden
+    }
+
+    private func rememberHidden() {
+        guard let sessions = board.entries?.map(\.session) else { return }
+        let hidden = SessionArrangement.updatedHidden(settings.floatingSessions.hidden, for: sessions, now: Date())
+        if hidden != settings.floatingSessions.hidden { settings.floatingSessions.hidden = hidden }
+        if hiddenEntries.isEmpty { showsHidden = false }
+    }
+
     // MARK: - Titles
 
     /// By session id.
     var labels: [String: SessionLabel] {
         SessionLabel.labels(
-            for: entries ?? [], titles: settings.sessionTitles, fields: settings.floatingSessions.fields
+            for: allEntries ?? [], titles: settings.sessionTitles, fields: settings.floatingSessions.fields
         )
     }
 
@@ -201,7 +248,7 @@ final class FloatingSessionsModel {
         // Saving an untouched folder name would freeze it.
         guard let text = text?.split(whereSeparator: \.isNewline).joined(separator: " ")
             .trimmingCharacters(in: .whitespaces), text != edit.initialText,
-            let session = entries?.first(where: { $0.id == edit.id })?.session else { return }
+            let session = allEntries?.first(where: { $0.id == edit.id })?.session else { return }
         settings.sessionTitles.set(text.isEmpty ? nil : text, for: session)
     }
 
@@ -215,10 +262,13 @@ final class FloatingSessionsModel {
 
     func entriesChanged() {
         rememberPlaces()
-        if let expandedId, let entries, !entries.contains(where: { $0.id == expandedId }) {
+        rememberHidden()
+        if let expandedId, let allEntries, !allEntries.contains(where: { $0.id == expandedId }) {
             toggle(expandedId)
         }
-        if let titleEdit, let entries, !entries.contains(where: { $0.id == titleEdit.id }) { finishTitleEdit(nil) }
+        if let titleEdit, let allEntries, !allEntries.contains(where: { $0.id == titleEdit.id }) {
+            finishTitleEdit(nil)
+        }
         highlightNewlyWaiting()
     }
 

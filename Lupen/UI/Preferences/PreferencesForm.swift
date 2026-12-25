@@ -169,7 +169,7 @@ struct PreferencesForm: View {
             } header: {
                 Text("Floating Sessions")
             } footer: {
-                Text("A small window that stays above other apps and shows which open Claude Code sessions are working and which are waiting on you. Click a session to see its context, or drag it to where you want it. Control-click it to give it a title of your own, which takes the place of the folder name.")
+                Text("A small window that stays above other apps and shows which open Claude Code sessions are working and which are waiting on you. Click a session to see its context, or drag it to where you want it. Control-click it to give it a title of your own, which takes the place of the folder name, or to hide it until you click the line at the end of the list.")
                     .font(.caption)
                     .foregroundStyle(.secondary)
                     .fixedSize(horizontal: false, vertical: true)

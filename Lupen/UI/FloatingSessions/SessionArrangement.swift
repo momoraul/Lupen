@@ -53,30 +53,9 @@ enum SessionArrangement {
     /// The places after matching them with the sessions that are open now.
     /// A session that got a new id keeps its place; a new one goes last.
     static func updated(_ places: [Place], for sessions: [OpenSession], now: Date) -> [Place] {
-        var result = places
-        var taken: Set<Int> = []
-        var unplaced = sessions
-
-        func claim(where matches: (Place, OpenSession) -> Bool) {
-            unplaced.removeAll { session in
-                guard let index = result.indices.first(where: {
-                    !taken.contains($0) && matches(result[$0], session)
-                }) else { return false }
-                result[index] = Place(session)
-                taken.insert(index)
-                return true
-            }
-        }
-        claim { $0.sessionId == $1.sessionId }
-        claim { $0.pid == $1.pid && $0.cwd == $1.cwd }
-        claim(where: isSameWork)
-
-        for index in result.indices where !taken.contains(index) && result[index].closedAt == nil {
-            result[index].closedAt = now
-        }
-        result.removeAll { $0.closedAt.map { now.timeIntervalSince($0) > closedPlaceLifetime } ?? false }
-
-        for session in unplaced {
+        let match = matched(places, with: sessions, by: [isSameId, isSameProcess, isSameWork], now: now)
+        var result = match.places
+        for session in match.others {
             // Moving to the background can list the session twice for a
             // moment, before the terminal's own process is gone.
             let twin = result.lastIndex { isSameWork($0, session) }
@@ -85,8 +64,45 @@ enum SessionArrangement {
         return result
     }
 
+    /// The first rule that finds a session decides. Places of sessions that are
+    /// not open any more are kept for a while.
+    private static func matched(
+        _ places: [Place], with sessions: [OpenSession], by rules: [(Place, OpenSession) -> Bool], now: Date
+    ) -> (places: [Place], others: [OpenSession]) {
+        var result = places
+        var taken: Set<Int> = []
+        var others = sessions
+        for isMatch in rules {
+            others.removeAll { session in
+                guard let index = result.indices.first(where: {
+                    !taken.contains($0) && isMatch(result[$0], session)
+                }) else { return false }
+                result[index] = Place(session)
+                taken.insert(index)
+                return true
+            }
+        }
+        for index in result.indices where !taken.contains(index) && result[index].closedAt == nil {
+            result[index].closedAt = now
+        }
+        result.removeAll { $0.closedAt.map { now.timeIntervalSince($0) > closedPlaceLifetime } ?? false }
+        return (result, others)
+    }
+
+    private static func isSameId(_ place: Place, _ session: OpenSession) -> Bool {
+        place.sessionId == session.sessionId
+    }
+
+    private static func isSameProcess(_ place: Place, _ session: OpenSession) -> Bool {
+        place.pid == session.pid && place.cwd == session.cwd
+    }
+
     private static func isSameWork(_ place: Place, _ session: OpenSession) -> Bool {
         place.name != nil && place.name == session.name && place.cwd == session.cwd
+    }
+
+    private static func isMovedToBackground(_ place: Place, _ session: OpenSession) -> Bool {
+        session.kind == .background && isSameWork(place, session)
     }
 
     /// Places for a new order of the open sessions. A closed session stays
@@ -102,6 +118,30 @@ enum SessionArrangement {
             previousId = place.sessionId
         }
         return result
+    }
+
+    // MARK: - Hiding
+
+    /// The hidden sessions after matching them with the ones that are open now.
+    /// A name in the same folder counts only for a session that `/bg` moved: a
+    /// wrong match would take away a session the user wants to see.
+    static func updatedHidden(_ hidden: [Place], for sessions: [OpenSession], now: Date) -> [Place] {
+        guard !hidden.isEmpty else { return [] }
+        let match = matched(hidden, with: sessions, by: [isSameId, isSameProcess, isMovedToBackground], now: now)
+        // Listed twice for a moment, before the terminal's own process is gone.
+        let twins = match.others.filter { session in match.places.contains { isMovedToBackground($0, session) } }
+        return match.places + twins.map { Place($0) }
+    }
+
+    static func hiding(_ session: OpenSession, in hidden: [Place]) -> [Place] {
+        hidden.filter { !isSameId($0, session) } + [Place(session)]
+    }
+
+    /// Removes everything that could hide the session again.
+    static func showing(_ session: OpenSession, in hidden: [Place]) -> [Place] {
+        hidden.filter {
+            !isSameId($0, session) && !isSameProcess($0, session) && !isMovedToBackground($0, session)
+        }
     }
 
     // MARK: - Dragging

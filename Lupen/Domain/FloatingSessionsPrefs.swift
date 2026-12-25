@@ -29,7 +29,7 @@ struct FloatingSessionsPrefs: Codable, Equatable, Sendable {
         case folder, name, branch
     }
 
-    /// Where the user put a session. `/clear` changes the session id and
+    /// A session the user moved or hid. `/clear` changes the session id and
     /// `/bg` the process as well, so more than the id is kept.
     struct Place: Codable, Equatable, Sendable {
         var sessionId: String
@@ -68,6 +68,8 @@ struct FloatingSessionsPrefs: Codable, Equatable, Sendable {
     var order = Order.opened
     /// Top to bottom, for `Order.manual`.
     var places: [Place] = []
+    /// Sessions the user does not want in the list, whatever the order.
+    var hidden: [Place] = []
     /// The first one is the title of a session the user gave none. Never empty.
     private(set) var fields: [Field] = [.folder]
 
@@ -104,6 +106,7 @@ struct FloatingSessionsPrefs: Codable, Equatable, Sendable {
         sizes = (try? values.decode([String: Size].self, forKey: .sizes)) ?? defaults.sizes
         order = (try? values.decode(Order.self, forKey: .order)) ?? defaults.order
         places = (try? values.decode([Place].self, forKey: .places)) ?? defaults.places
+        hidden = (try? values.decode([Place].self, forKey: .hidden)) ?? defaults.hidden
         let saved = (try? values.decode([Field].self, forKey: .fields)) ?? []
         fields = saved.isEmpty ? defaults.fields : Field.allCases.filter(saved.contains)
     }

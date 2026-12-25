@@ -22,6 +22,7 @@ struct FloatingSessionsView: View {
     @State private var scrollPosition = ScrollPosition()
 
     private nonisolated static let viewport = "viewport"
+    private static let hiddenLine = "hidden"
     /// One curve for everything that moves, so a dropped row and the rows
     /// that made room for it arrive together.
     private static let moveAnimation = Animation.easeInOut(duration: 0.18)
@@ -38,7 +39,7 @@ struct FloatingSessionsView: View {
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
         .floatingChrome(resizeHint: resizeHint)
-        .onChange(of: model.entries, initial: true) { model.entriesChanged() }
+        .onChange(of: model.allEntries, initial: true) { model.entriesChanged() }
         .task(id: drag?.id) { await scrollWhileDragging() }
     }
 
@@ -62,6 +63,10 @@ struct FloatingSessionsView: View {
                     guard let id, model.level != .status else { return }
                     withAnimation(.easeOut(duration: 0.15)) { scroller.scrollTo(id) }
                 }
+                .onChange(of: model.showsHidden) { _, showsHidden in
+                    guard showsHidden else { return }
+                    withAnimation(.easeOut(duration: 0.15)) { scroller.scrollTo(Self.hiddenLine, anchor: .top) }
+                }
             }
         }
     }
@@ -69,7 +74,8 @@ struct FloatingSessionsView: View {
     @ViewBuilder
     private var list: some View {
         if let entries = model.entries {
-            if entries.isEmpty {
+            let hidden = model.hiddenEntries
+            if entries.isEmpty, hidden.isEmpty {
                 message("No open Claude Code sessions")
             } else {
                 let labels = model.labels
@@ -102,6 +108,22 @@ struct FloatingSessionsView: View {
                             .highPriorityGesture(dragGesture(for: entry.id), including: gestureMask(for: entry.id))
                             .accessibilityAction(named: "Move Up") { model.move(entry.id, by: -1) }
                             .accessibilityAction(named: "Move Down") { model.move(entry.id, by: 1) }
+                            .id(entry.id)
+                        }
+                        if !hidden.isEmpty {
+                            if model.level == .detail, !entries.isEmpty { Divider() }
+                            HiddenSessionsLine(model: model, titles: hidden.map { labels[$0.id]?.title ?? $0.title })
+                                .id(Self.hiddenLine)
+                        }
+                        // In the order of the list, but not to be dragged: they have no place in it.
+                        ForEach(model.showsHidden ? hidden : []) { entry in
+                            VStack(spacing: 0) {
+                                if model.level == .detail { Divider() }
+                                FloatingSessionRow(
+                                    model: model, entry: entry, label: labels[entry.id], now: timeline.date,
+                                    isHidden: true, onOpenInLupen: onOpenInLupen
+                                )
+                            }
                             .id(entry.id)
                         }
                     }
@@ -344,7 +366,7 @@ private struct FloatingSessionsCounts: View {
             FloatingSessionCount(model: model, state: .waiting)
             FloatingSessionCount(model: model, state: .working)
             FloatingSessionCount(model: model, state: .done)
-            if model.count(of: .stopped) > 0 {
+            if !model.titles(of: .stopped).isEmpty {
                 FloatingSessionCount(model: model, state: .stopped)
             }
         }
@@ -365,9 +387,10 @@ private struct FloatingSessionsCounts: View {
 private struct FloatingSessionCount: View {
     let model: FloatingSessionsModel
     let state: SessionOverview.State
+    var isHidden = false
 
     var body: some View {
-        let titles = model.titles(of: state)
+        let titles = model.titles(of: state, isHidden: isHidden)
         let name = SessionOverviewWording.stateName(state)
         HStack(spacing: 4) {
             SessionStateGlyph(state: state, isEmpty: titles.isEmpty)
@@ -416,6 +439,15 @@ private struct FloatingSessionsMenu: View {
                     set: { _ in model.order = order }
                 ))
             }
+        }
+        if !model.hiddenEntries.isEmpty {
+            Toggle("Show Hidden Sessions", isOn: Binding(
+                get: { model.showsHidden },
+                set: { showsHidden in
+                    model.setShowsHidden(showsHidden)
+                    if showsHidden { model.isCollapsed = false }
+                }
+            ))
         }
         if model.settings.floatingSessions.hasCustomSizes {
             Button("Reset Size") { model.settings.floatingSessions.resetSizes() }
@@ -564,11 +596,48 @@ private struct FloatingSessionDetailText: View {
     }
 }
 
+/// The end of the list while sessions are hidden. A click shows them below it.
+private struct HiddenSessionsLine: View {
+    let model: FloatingSessionsModel
+    let titles: [String]
+
+    @State private var isHovered = false
+
+    var body: some View {
+        Button { model.setShowsHidden(!model.showsHidden) } label: {
+            HStack(spacing: 7) {
+                Image(systemName: "chevron.right")
+                    .font(.system(size: 9, weight: .semibold))
+                    .rotationEffect(.degrees(model.showsHidden ? 90 : 0))
+                    .frame(width: 14)
+                Text("\(titles.count) hidden")
+                    .font(.system(size: 11.5))
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                // The counts above leave the hidden ones out, so this says it.
+                if !model.titles(of: .waiting, isHidden: true).isEmpty {
+                    FloatingSessionCount(model: model, state: .waiting, isHidden: true)
+                }
+            }
+            .foregroundStyle(.secondary)
+            .padding(.horizontal, 7)
+            .frame(height: 22)
+            .background(RoundedRectangle(cornerRadius: 7).fill(Color.primary.opacity(isHovered ? 0.07 : 0)))
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .focusEffectDisabled()
+        .onHover { isHovered = $0 }
+        .help(titles.joined(separator: ", "))
+        .accessibilityHint(model.showsHidden ? "Hides them again" : "Shows them below")
+    }
+}
+
 private struct FloatingSessionRow: View {
     let model: FloatingSessionsModel
     let entry: OpenSessionBoard.Entry
     let label: SessionLabel?
     let now: Date
+    var isHidden = false
     let onOpenInLupen: (String) -> Void
 
     @State private var isHovered = false
@@ -594,7 +663,10 @@ private struct FloatingSessionRow: View {
                         if let label, label.titleField == nil {
                             Button("Remove Title") { model.removeTitle(of: entry.id) }
                         }
+                        Divider()
+                        Button(hidingTitle, action: toggleHidden)
                     }
+                    .accessibilityAction(named: hidingTitle, toggleHidden)
             }
             if expandsInPlace {
                 FloatingSessionDetail(model: model, entry: entry, onOpenInLupen: onOpenInLupen)
@@ -604,6 +676,12 @@ private struct FloatingSessionRow: View {
         .background(RoundedRectangle(cornerRadius: 7).fill(fill))
         .animation(.easeOut(duration: 0.6), value: isHighlighted)
         .onHover { isHovered = $0 }
+    }
+
+    private var hidingTitle: String { isHidden ? "Show in This List" : "Hide from This List" }
+
+    private func toggleHidden() {
+        if isHidden { model.show(entry.id) } else { model.hide(entry.id) }
     }
 
     private var summary: some View {
