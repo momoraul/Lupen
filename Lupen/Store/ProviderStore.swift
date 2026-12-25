@@ -630,7 +630,14 @@ extension ProviderStore: ReportsRepository {
     }
 
     func usageTotals(from: Date?, to: Date?) throws -> StoreUsageTotals {
-        try database.pool.read { db in
+        // Spelled out so that today's start is found in the time index. With
+        // `? IS NULL OR …` SQLite reads every request.
+        var conditions = ["model IS NOT NULL", "model != '<synthetic>'"]
+        if from != nil { conditions.append("timestamp >= ?") }
+        if to != nil { conditions.append("timestamp <= ?") }
+        let filter = conditions.joined(separator: " AND ")
+        let arguments = StatementArguments([from, to].compactMap(\.self))
+        return try database.pool.read { db in
             let row = try Row.fetchOne(
                 db,
                 sql: """
@@ -642,10 +649,9 @@ extension ProviderStore: ReportsRepository {
                            COALESCE(SUM(cache_read_input_tokens), 0) AS cache_read_input_tokens,
                            COALESCE(SUM(COALESCE(final_cost_usd, provisional_cost_usd, 0)), 0) AS cost_usd
                     FROM requests
-                    WHERE model IS NOT NULL AND model != '<synthetic>'
-                      AND (? IS NULL OR timestamp >= ?) AND (? IS NULL OR timestamp <= ?)
+                    WHERE \(filter)
                     """,
-                arguments: [from, from, to, to]
+                arguments: arguments
             )
             guard let row else {
                 return StoreUsageTotals(
