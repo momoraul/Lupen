@@ -365,6 +365,7 @@ struct ClaudeDetailImporter: Sendable {
                 lineOrdinal: firstLine + read.lineOrdinal, isTerminated: read.isTerminated
             )
             parse.lineCount += 1
+            if EntryFilter.isRequestLog(record.data) { return true }
 
             if parse.slug == nil,
                record.data.range(of: Self.slugKeyPattern) != nil,
