@@ -234,6 +234,8 @@ final class SQLiteFirstStartup: @unchecked Sendable {
             appStore.sessionListAggregates = lastShown.aggregates
             appStore.isLoading = false
         }
+        // The progress on screen is the other driver's.
+        appStore.launchProgress = .transition(to: didFinishIndexing ? .done : .indexing)
         if metadataInventoryIncomplete {
             presentIncompleteMetadataState(on: appStore)
         }
