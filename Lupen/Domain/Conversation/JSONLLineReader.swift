@@ -69,7 +69,7 @@ enum JSONLLineReader {
             if chunk.isEmpty { break }
 
             var start = chunk.startIndex
-            while let newlineIndex = chunk[start...].firstIndex(of: Self.newlineByte) {
+            while let newlineIndex = Self.newline(in: chunk, from: start) {
                 var lineData = lineBuffer
                 lineData.append(contentsOf: chunk[start..<newlineIndex])
                 lineBuffer = Data()
@@ -174,9 +174,20 @@ enum JSONLLineReader {
 
     // MARK: - Internal
 
+    /// `firstIndex(of:)` on `Data` steps through the bytes one by one, which
+    /// took a quarter of an import.
+    private static func newline(in data: Data, from start: Data.Index) -> Data.Index? {
+        data.withUnsafeBytes { bytes in
+            let skipped = start - data.startIndex
+            guard skipped < bytes.count, let base = bytes.baseAddress,
+                  let hit = memchr(base + skipped, Int32(newlineByte), bytes.count - skipped) else { return nil }
+            return data.startIndex + base.distance(to: UnsafeRawPointer(hit))
+        }
+    }
+
     private static func processChunk(_ chunk: Data, lineBuffer: inout Data, output: inout [Data]) {
         var start = chunk.startIndex
-        while let newlineIndex = chunk[start...].firstIndex(of: Self.newlineByte) {
+        while let newlineIndex = Self.newline(in: chunk, from: start) {
             var lineData = lineBuffer
             lineData.append(contentsOf: chunk[start..<newlineIndex])
             lineBuffer = Data()
