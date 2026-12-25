@@ -6,12 +6,15 @@ import AppKit
 @MainActor
 final class VerifyCostsWindowController: NSWindowController {
 
+    static let defaultFrameAutosaveName = "VerifyCostsWindow"
+
     private let store: AppStateStore
 
-    init(store: AppStateStore) {
+    init(store: AppStateStore, frameAutosaveName: String? = defaultFrameAutosaveName) {
         self.store = store
+        let size = NSSize(width: 960, height: 560)
         let window = NSWindow(
-            contentRect: NSRect(x: 0, y: 0, width: 960, height: 560),
+            contentRect: NSRect(origin: .zero, size: size),
             styleMask: [.titled, .closable, .miniaturizable, .resizable],
             backing: .buffered,
             defer: false
@@ -20,12 +23,15 @@ final class VerifyCostsWindowController: NSWindowController {
             for: VerificationSourceIdentity(source: store.activeSource)
         )
         window.minSize = NSSize(width: 720, height: 420)
-        window.center()
         window.isReleasedWhenClosed = false
         super.init(window: window)
 
         let vc = VerifyCostsViewController(store: store)
         window.contentViewController = vc
+        if !window.restoreFrame(autosaveName: frameAutosaveName) {
+            window.setContentSize(size)
+            window.center()
+        }
     }
 
     required init?(coder: NSCoder) {
