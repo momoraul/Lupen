@@ -61,7 +61,7 @@ struct SessionOverview: Equatable, Sendable {
         let turnId: String
         let askedAt: Date
         let ask: String
-        /// The question a short reply such as "ok" answers.
+        /// The question it answers, when it says too little without it.
         let repliesTo: String?
         /// First sentence of the last answer before the next ask.
         let outcome: String?
@@ -308,8 +308,10 @@ extension SessionOverview {
     private static func exchange(from draft: Draft, after previous: Draft?) -> Exchange {
         let source = draft.answer ?? draft.lastThought
         var repliesTo: String?
-        if OverviewText.isShortReply(draft.ask), let answer = previous?.answer {
-            repliesTo = ClosingQuestion.find(in: answer.text)?.summary
+        if OverviewText.leansOnQuestion(draft.ask), let answer = previous?.answer {
+            let isShort = OverviewText.isShortReply(draft.ask)
+            repliesTo = (isShort ? ClosingQuestion.find(in: answer.text)?.summary : nil)
+                ?? ClosingQuestion.plainQuestion(in: answer.text)
         }
         return Exchange(
             turnId: draft.turnId,

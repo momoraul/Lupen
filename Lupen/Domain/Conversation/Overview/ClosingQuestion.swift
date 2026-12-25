@@ -25,6 +25,18 @@ struct ClosingQuestion: Equatable, Sendable {
         return ClosingQuestion(sentence: sentence, items: items)
     }
 
+    /// The question an answer put to the user outright, close to its end. For
+    /// replies that say more than "ok", where a guess is worse than nothing.
+    static func plainQuestion(in answer: String) -> String? {
+        OverviewText.sentences(in: answer).suffix(plainQuestionReach)
+            .last { OverviewText.firstMatch(of: plainQuestion, in: $0) != nil }
+    }
+
+    private static let plainQuestionReach = 4
+    private static let plainQuestion = OverviewText.pattern(
+        #"(?:까요|나요|가요|래요|습니까|[A-Za-z\d)\]])\?["”)]?$"#
+    )
+
     // MARK: - Closing sentence
 
     /// A question further up was usually answered by the text after it.

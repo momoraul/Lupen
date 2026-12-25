@@ -47,6 +47,17 @@ enum OverviewText {
         ShortPromptContextResolver.isShort(ask) || firstMatch(of: shortReply, in: ask) != nil
     }
 
+    /// Whether an ask needs the question it answers next to it: an approval,
+    /// whatever follows, or a few words.
+    static func leansOnQuestion(_ ask: String) -> Bool {
+        if isShortReply(ask) { return true }
+        let text = withoutImageMarks(ask)
+        guard !text.hasPrefix("/"), !text.hasPrefix("(pasted text)"), !text.hasSuffix("?") else { return false }
+        return text.count <= fewWordsLimit || firstMatch(of: approval, in: text) != nil
+    }
+
+    private static let fewWordsLimit = 25
+
     /// What an ask is about.
     static func subject(of ask: String) -> String { lead(of: ask).text }
 
@@ -176,6 +187,10 @@ enum OverviewText {
     private static let imageMark = pattern(#"(?:\[Image[^\]]*\]|🖼\x{FE0F}?)\s*"#)
     private static let shortReply = pattern(
         #"^(?:ok|okay|ㅇㅋ|응.{0,12}|네.{0,8}|승인.{0,6}|진행.{0,8}|계속.{0,8}|실행.{0,8}|커밋.{0,8}|commit(?: it| this)?|(?:이렇게|그대로|둘다) 진행.{0,6}|(?:모두 )?권장.{0,14}|\d|[a-d]|y|yes|yes please|go ahead|do it|sounds good|continue|proceed)[.!]?$"#,
+        .caseInsensitive
+    )
+    private static let approval = pattern(
+        #"^(?:(?:ok|okay|yes|yep|sure|go ahead|sounds good|응|네|넵|그래|좋아|좋습니다|ㅇㅋ)(?![\p{L}\d])|(?:승인|진행|계속|고쳐)(?:[\s,.!]|[해할하함줘]))"#,
         .caseInsensitive
     )
     /// After a digit too ("in 0.4.2. Next"), unless it numbers a list: "1. Build 2. Test".
