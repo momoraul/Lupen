@@ -172,13 +172,7 @@ final class ProviderIndexCoordinator: @unchecked Sendable {
             backfillQueue.removeAll()
             pendingIds.removeAll()
             forgetLiveChanges()
-            let generation = lifecycleGeneration
-            let requestId = latestMetadataScanRequestId
-            idleGroup.enter()
-            queue.async { [weak self] in
-                defer { self?.idleGroup.leave() }
-                self?.scanAndEnqueue(generation: generation, requestId: requestId)
-            }
+            queueLatestScan()
         }
     }
 
@@ -198,10 +192,21 @@ final class ProviderIndexCoordinator: @unchecked Sendable {
         latestMetadataScanRequestId &+= 1
         pendingMetadataScanRequests += 1
         hasCompleteMetadataScan = false
+        queueLatestScan()
+    }
+
+    /// Call with `stateLock` held.
+    ///
+    /// While the Mac is busy, macOS holds back the file access of low priority
+    /// work. Listing the folder then takes minutes instead of a second, and no
+    /// session is imported in the meantime. Codex scans at every change, which
+    /// is too often for more than low priority.
+    private func queueLatestScan() {
         let generation = lifecycleGeneration
         let requestId = latestMetadataScanRequestId
+        let qos: DispatchQoS = if case .claude = source { .default } else { .utility }
         idleGroup.enter()
-        queue.async { [weak self] in
+        queue.async(qos: qos, flags: .enforceQoS) { [weak self] in
             defer { self?.idleGroup.leave() }
             self?.scanAndEnqueue(generation: generation, requestId: requestId)
         }
