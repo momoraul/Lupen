@@ -442,6 +442,8 @@ final class OverviewChapterRow: OverviewClickableRow {
         for label in [day, subject, trailing] { addSubview(label) }
         toolTip = chapter.subject
         setAccessibilityRole(.disclosureTriangle)
+        // Without one, the tooltip is read after the label, which says the same.
+        setAccessibilityHelp(isExpanded ? "Hides its prompts" : "Shows its prompts")
         setAccessibilityLabel([
             SessionOverviewWording.dayName(chapter.lastAskedAt), chapter.subject, commits,
         ].filter { !$0.isEmpty }.joined(separator: ", "))
