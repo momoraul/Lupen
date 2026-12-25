@@ -1347,8 +1347,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation {
 
     /// Provides the indexing store for a source, or opens that source's index
     /// DB directly (for read/delete consistency) when its driver isn't active.
-    /// Lets the manage window and session links reach any enabled source's
-    /// sessions.
+    /// Lets the manage window show any enabled source's sessions.
     private func manageSourceStore(for source: SessionSource) -> ProviderStore? {
         if let startup = sqliteFirstStartups[source.id] {
             // Prefer the active store, and release any read-only pool opened
@@ -1461,9 +1460,16 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation {
         let active = settings.activeSourceId
         let sources = settings.enabledResolvedSources
         for source in sources.filter({ $0.id == active }) + sources.filter({ $0.id != active }) {
-            if let id = try? manageSourceStore(for: source)?.listedSessionId(rawId: link.rawSessionId) {
-                dashboardController.showOverview(sessionId: id, sourceId: source.id)
-                return
+            do {
+                let index = LupenPaths.indexDatabaseURL(forSourceId: source.id)
+                if let id = try ProviderStore.listedSessionId(rawId: link.rawSessionId, indexURL: index) {
+                    dashboardController.showOverview(sessionId: id, sourceId: source.id)
+                    return
+                }
+            } catch {
+                LoggerService.shared.warning(
+                    "Could not look for a linked session in \(source.id): \(error)", context: "App"
+                )
             }
         }
         // Most likely a session too new to be indexed.

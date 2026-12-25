@@ -21,10 +21,6 @@ protocol SessionListRepository: Sendable {
     ) throws -> StoreSessionPage
 
     func session(id: String) throws -> StoreSessionRow?
-
-    /// Id of the session the sidebar lists for a raw id: the session itself,
-    /// or the one that carried its conversation on. Nil when not indexed.
-    func listedSessionId(rawId: String) throws -> String?
 }
 
 protocol ConversationRepository: Sendable {

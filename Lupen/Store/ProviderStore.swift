@@ -83,8 +83,17 @@ extension ProviderStore: SessionListRepository {
         }
     }
 
-    func listedSessionId(rawId: String) throws -> String? {
-        try database.pool.read { db in
+    /// Id of the session the sidebar lists for a raw id: the session itself,
+    /// or the one that carried its conversation on. Nil when not indexed.
+    ///
+    /// Reads the file directly because the index may belong to a source that
+    /// is not in use: `ProviderDatabase.open` wipes one left by an older
+    /// version, and nothing would fill it again until that source is opened.
+    static func listedSessionId(rawId: String, indexURL: URL) throws -> String? {
+        guard FileManager.default.fileExists(atPath: indexURL.path) else { return nil }
+        var configuration = Configuration()
+        configuration.readonly = true
+        return try DatabaseQueue(path: indexURL.path, configuration: configuration).read { db in
             try String.fetchOne(
                 db,
                 sql: """
