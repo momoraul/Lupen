@@ -107,7 +107,9 @@ final class DashboardSplitViewController: NSSplitViewController {
     /// constraints — Apple's own apps work around it the same way. We
     /// snapshot the width on every resize and restore it on first
     /// appearance.
-    private static let sidebarWidthDefaultsKey = "Lupen.DashboardSidebarWidth"
+    /// V2: the first key holds widths of the right pane.
+    private static let sidebarWidthDefaultsKey = "Lupen.DashboardSidebarWidthV2"
+    private static let defaultSidebarWidth: CGFloat = 240
 
     /// Guard against the initial-layout `splitViewDidResizeSubviews`
     /// clobbering the just-read saved width. AppKit fires that
@@ -667,12 +669,11 @@ final class DashboardSplitViewController: NSSplitViewController {
         // dragged the divider and we'd snap back on every reopen.
         guard !didRestoreSidebarWidth else { return }
         defer { didRestoreSidebarWidth = true }
-        guard let saved = defaults.object(forKey: Self.sidebarWidthDefaultsKey) as? Double,
-              saved.isFinite, saved > 0
-        else { return }
+        let saved = (defaults.object(forKey: Self.sidebarWidthDefaultsKey) as? Double)
+            .flatMap { $0.isFinite && $0 > 0 ? CGFloat($0) : nil }
         // setPosition is clamped against splitViewItem min/max thickness, so
         // a stale value larger/smaller than the current bounds is harmless.
-        splitView.setPosition(CGFloat(saved), ofDividerAt: 0)
+        splitView.setPosition(saved ?? Self.defaultSidebarWidth, ofDividerAt: 0)
     }
 
     override func splitViewDidResizeSubviews(_ notification: Notification) {
@@ -682,9 +683,8 @@ final class DashboardSplitViewController: NSSplitViewController {
         // width, so persisting here would overwrite the stored value
         // with whatever the default layout produced.
         guard didRestoreSidebarWidth else { return }
-        guard splitView.subviews.indices.contains(0) else { return }
-        let width = splitView.subviews[0].bounds.width
-        guard width > 0 else { return }
+        // Not `subviews`: they are in drawing order, which puts the right pane first.
+        guard let width = splitView.arrangedSubviews.first?.frame.width, width > 0 else { return }
         defaults.set(Double(width), forKey: Self.sidebarWidthDefaultsKey)
     }
 }
