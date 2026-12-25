@@ -361,8 +361,9 @@ final class ConversationAssembler {
     func turns(in sessionId: String) -> [Turn] {
         let turnIds = turnIdsBySession[sessionId] ?? []
         let unsorted = turnIds.map { buildTurn(sessionId: sessionId, turnId: $0, isInterrupted: false) }
+        // A set has no order of its own to settle a tie with.
         let sorted = unsorted.sorted {
-            ($0.startTime ?? .distantPast) < ($1.startTime ?? .distantPast)
+            ($0.startTime ?? .distantPast, $0.id) < ($1.startTime ?? .distantPast, $1.id)
         }
         return sorted.map { turn in
             let interrupted = turn.steps.contains { $0.kind == .interruption }
@@ -622,6 +623,8 @@ final class ConversationAssembler {
             }
         }
 
+        // Steps of the same moment end up in the order they are moved in.
+        candidateOrphans.sort { $0.turnId < $1.turnId }
         for (sessionId, orphanTurnId) in candidateOrphans {
             let turnKey = TurnKey(sessionId: sessionId, turnId: orphanTurnId)
             guard let stepUuids = stepUuidsByTurnKey[turnKey] else { continue }
