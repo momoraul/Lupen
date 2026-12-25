@@ -227,8 +227,9 @@ protocol ImportWriting: Sendable {
     func applyRequestCostFinalization(_ updates: [StoreRequestCostUpdate]) throws
 
     /// Sessions whose request rows were finalized against a different
-    /// pricing-table revision (or never finalized) — the background
-    /// recompute work list after a `PricingTable.version` bump.
+    /// pricing-table revision (or never finalized), and those with a row
+    /// left without a cost that the table can price by now — the background
+    /// recompute work list after a rates change.
     func sessionIdsWithStaleCosts(pricingVersion: Int) throws -> [String]
 
     /// Sources modified at/after `date` that still await import

@@ -2392,17 +2392,23 @@ extension ProviderStore: ImportWriting {
     }
 
     func sessionIdsWithStaleCosts(pricingVersion: Int) throws -> [String] {
-        try database.pool.read { db in
-            try String.fetchAll(
+        let candidates = try database.pool.read { db in
+            try Row.fetchAll(
                 db,
                 sql: """
-                    SELECT DISTINCT session_id FROM requests
-                    WHERE pricing_version IS NULL OR pricing_version != ?
-                    ORDER BY session_id
+                    SELECT DISTINCT session_id, pricing_version IS NOT :version AS outdated, model, speed
+                    FROM requests
+                    WHERE pricing_version IS NOT :version OR cost_confidence = :unavailable
                     """,
-                arguments: [pricingVersion]
+                arguments: ["version": pricingVersion, "unavailable": CostConfidence.unavailable.rawValue]
             )
         }
+        let stale = candidates.filter { row in
+            if row["outdated"] { return true }
+            guard let model: String = row["model"] else { return false }
+            return PricingTable.canPrice(model: model, speed: row["speed"])
+        }
+        return Set(stale.map { $0["session_id"] as String }).sorted()
     }
 
     // MARK: Shared write helpers (run inside a caller's transaction)

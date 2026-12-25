@@ -14,8 +14,9 @@ struct ModelRates: Sendable {
     /// Whether one over-threshold request pulls every other request for
     /// this model in the same session into long-context pricing.
     /// Anthropic prices Haiku 5.5 strictly per request — "earlier
-    /// requests keep the prices they were billed at" — while the OpenAI
-    /// entries have been applied session-wide since the gpt-5.5 rollout.
+    /// requests keep the prices they were billed at" — and so does OpenAI
+    /// GPT-6.3 Astra. The other OpenAI entries have been applied
+    /// session-wide since the gpt-5.5 rollout.
     let longContextAppliesSessionWide: Bool
 
     init(
@@ -143,8 +144,10 @@ enum PricingTable {
     /// background cost recompute instead of silent staleness (plan G7).
     /// Bump on any change to `table` or the fallback behavior that changes
     /// what a stored row costs. A bump re-imports every session priced at
-    /// the old version, so an entry whose rates match what its fallback
-    /// already charged (Opus 5.6, Sonnet 5.6) goes in without one.
+    /// the old version, so two kinds of entry go in without one: rates that
+    /// match what the fallback already charged (Opus 5.6, Sonnet 5.6), and a
+    /// model that had no cost at all (GPT-6.3 Astra), whose sessions
+    /// `sessionIdsWithStaleCosts` finds on its own.
     /// v2: claude-fable-5 + claude-opus-4-8 entries; fable tier fallback
     ///     (fable requests had been $0/unavailable — no tier prefix matched).
     /// v3: gpt-5.6 family (sol/terra/luna), flat rate with no long-context
@@ -427,6 +430,37 @@ enum PricingTable {
         // instead of approximately-right. Pre-registering is the only
         // mitigation available, and it paid off for Astra in v5.
         // developers.openai.com/api/docs/pricing
+        //
+        // 6.3 Astra (rates verified 2026-12-25): "Above 272,000 input tokens,
+        // long-context rates apply to the entire request", so the requests
+        // around it keep the base rates.
+        "gpt-6.3-astra": openAIRates(
+            input: 8.00,
+            cachedInput: 0.40,
+            output: 40.00,
+            longContextInputThreshold: 272_000,
+            longContextInputMultiplier: 2,
+            longContextOutputMultiplier: 1.5,
+            longContextAppliesSessionWide: false
+        ),
+        "gpt-6.3-astra-law": openAIRates(
+            input: 8.00,
+            cachedInput: 0.40,
+            output: 40.00,
+            longContextInputThreshold: 272_000,
+            longContextInputMultiplier: 2,
+            longContextOutputMultiplier: 1.5,
+            longContextAppliesSessionWide: false
+        ),
+        "gpt-6.3-astra-healthcare": openAIRates(
+            input: 8.00,
+            cachedInput: 0.40,
+            output: 40.00,
+            longContextInputThreshold: 272_000,
+            longContextInputMultiplier: 2,
+            longContextOutputMultiplier: 1.5,
+            longContextAppliesSessionWide: false
+        ),
         "gpt-6.2-astra": openAIRates(
             input: 8.00,
             cachedInput: 0.40,
@@ -638,7 +672,8 @@ enum PricingTable {
         output: Double,
         longContextInputThreshold: Int? = nil,
         longContextInputMultiplier: Double = 1,
-        longContextOutputMultiplier: Double = 1
+        longContextOutputMultiplier: Double = 1,
+        longContextAppliesSessionWide: Bool = true
     ) -> ModelRates {
         ModelRates(
             inputPerMTok: input,
@@ -650,7 +685,8 @@ enum PricingTable {
             fastOutputPerMTok: nil,
             longContextInputThreshold: longContextInputThreshold,
             longContextInputMultiplier: longContextInputMultiplier,
-            longContextOutputMultiplier: longContextOutputMultiplier
+            longContextOutputMultiplier: longContextOutputMultiplier,
+            longContextAppliesSessionWide: longContextAppliesSessionWide
         )
     }
 
@@ -678,6 +714,12 @@ enum PricingTable {
         guard let fallback = fallbackRates(for: model) else { return nil }
         logFallbackIfNew(from: model, to: fallback.modelName)
         return fallback.rates
+    }
+
+    /// Whether a request of this model at this speed gets a cost at all.
+    static func canPrice(model: String, speed: String?) -> Bool {
+        guard !isSyntheticModel(model), let rates = rates(for: model) else { return false }
+        return speed != "fast" || (rates.fastInputPerMTok != nil && rates.fastOutputPerMTok != nil)
     }
 
     static func isSyntheticModel(_ model: String) -> Bool {
