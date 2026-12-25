@@ -141,7 +141,10 @@ enum PricingTable {
     /// Monotonic pricing-table revision, stamped onto finalized request
     /// rows (`requests.pricing_version`) so a rates change triggers a
     /// background cost recompute instead of silent staleness (plan G7).
-    /// Bump on ANY change to `table` or the fallback behavior.
+    /// Bump on any change to `table` or the fallback behavior that changes
+    /// what a stored row costs. A bump re-imports every session priced at
+    /// the old version, so an entry whose rates match what its fallback
+    /// already charged (Opus 5.6, Sonnet 5.6) goes in without one.
     /// v2: claude-fable-5 + claude-opus-4-8 entries; fable tier fallback
     ///     (fable requests had been $0/unavailable — no tier prefix matched).
     /// v3: gpt-5.6 family (sol/terra/luna), flat rate with no long-context
@@ -176,9 +179,9 @@ enum PricingTable {
         // Cache rates follow Anthropic's standard multipliers on input:
         // write 5m = 1.25x, write 1h = 2x, read = 0.1x. The read
         // multiplier now has three classes, not one rule plus an
-        // exception (pricing page, verified 2026-11-19):
+        // exception (pricing page, verified 2026-12-25):
         //   0.1x   — everything else, Haiku 5.5 included
-        //   0.05x  — Opus 5.5, Sonnet 5.5
+        //   0.05x  — Opus 5.5 / 5.6, Sonnet 5.5 / 5.6
         //   0.025x — Fable 5.1 / 5.2, Mythos 5.1 / 5.2
         // Every entry spells its own read rate out, so the classes need no
         // mechanism — but an entry that inherits a tier fallback from the
@@ -220,10 +223,16 @@ enum PricingTable {
         // Fast mode is a flat 2x multiplier on the standard rate — NOT the
         // 6x the retired Opus 4.6 preview charged — and cache multipliers
         // still apply on top of the standard input rate, so only
-        // input/output change. Offered on Opus 5.5, Opus 5 (research
-        // preview), Opus 4.8, Fable 5.2 and Mythos 5.2.
+        // input/output change. Offered on Opus 5.6 (Google Cloud only),
+        // Opus 5.5, Opus 5 (research preview), Fable 5.2 and Mythos 5.2;
+        // Opus 4.8 keeps its rates for rows from when it was offered there.
         // (platform.claude.com/docs/en/build-with-claude/fast-mode#pricing,
-        //  verified 2026-11-19.)
+        //  verified 2026-12-25.)
+        "claude-opus-5-6": ModelRates(
+            inputPerMTok: 4.00, outputPerMTok: 20.00,
+            cacheWrite5mPerMTok: 5.00, cacheWrite1hPerMTok: 8.00, cacheReadPerMTok: 0.20,
+            fastInputPerMTok: 8.00, fastOutputPerMTok: 40.00
+        ),
         "claude-opus-5-5": ModelRates(
             inputPerMTok: 4.00, outputPerMTok: 20.00,
             cacheWrite5mPerMTok: 5.00, cacheWrite1hPerMTok: 8.00, cacheReadPerMTok: 0.20,
@@ -278,6 +287,11 @@ enum PricingTable {
         "claude-opus-4-20250514": ModelRates(
             inputPerMTok: 15.00, outputPerMTok: 75.00,
             cacheWrite5mPerMTok: 18.75, cacheWrite1hPerMTok: 30.00, cacheReadPerMTok: 1.50,
+            fastInputPerMTok: nil, fastOutputPerMTok: nil
+        ),
+        "claude-sonnet-5-6": ModelRates(
+            inputPerMTok: 2.00, outputPerMTok: 10.00,
+            cacheWrite5mPerMTok: 2.50, cacheWrite1hPerMTok: 4.00, cacheReadPerMTok: 0.10,
             fastInputPerMTok: nil, fastOutputPerMTok: nil
         ),
         // Sonnet 5.5 keeps Sonnet 5's base and cache-write rates and halves
@@ -611,8 +625,8 @@ enum PricingTable {
     private static let newestByTier: [String: String] = [
         "claude-fable-": "claude-fable-5-2",
         "claude-mythos-": "claude-mythos-5-2",
-        "claude-opus-": "claude-opus-5-5",
-        "claude-sonnet-": "claude-sonnet-5-5",
+        "claude-opus-": "claude-opus-5-6",
+        "claude-sonnet-": "claude-sonnet-5-6",
         "claude-haiku-": "claude-haiku-4-5"
     ]
 
