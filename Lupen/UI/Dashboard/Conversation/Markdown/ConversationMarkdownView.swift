@@ -12,7 +12,7 @@ import AppKit
 /// `NSTextView`. This fixes the problem where splitting each node into its own
 /// NSTextView blocked drag selection across node boundaries (couldn't select
 /// multiple lines within one step). Only tables/code blocks are split into
-/// dedicated views (NSGridView / Copy-button code card) to keep rich rendering.
+/// dedicated views (`MarkdownTableView` / Copy-button code card) to keep rich rendering.
 @MainActor
 final class ConversationMarkdownView: NSStackView {
 
@@ -107,6 +107,7 @@ final class ConversationMarkdownView: NSStackView {
     private static func list(_ items: [(marker: String, text: String)]) -> NSAttributedString {
         let paragraph = NSMutableParagraphStyle()
         paragraph.lineHeightMultiple = 1.45
+        paragraph.lineBreakStrategy = .hangulWordPriority
         paragraph.headIndent = 16        // indent the wrapped second line by the marker width (hanging indent)
         paragraph.firstLineHeadIndent = 0
         let result = NSMutableAttributedString()
@@ -200,74 +201,6 @@ final class CodeBlockView: HoverRevealView {
     private func applyColors() {
         effectiveAppearance.performAsCurrentDrawingAppearance {
             layer?.backgroundColor = DetailStyles.conversationCodeFillColor.cgColor
-        }
-    }
-}
-
-/// Markdown table — header (emphasized) + data rows drawn as a grid via NSGridView.
-@MainActor
-final class MarkdownTableView: NSView {
-
-    init(headers: [String], rows: [[String]]) {
-        super.init(frame: .zero)
-        translatesAutoresizingMaskIntoConstraints = false
-        setup(headers: headers, rows: rows)
-    }
-
-    @available(*, unavailable)
-    required init?(coder: NSCoder) { fatalError() }
-
-    private func setup(headers: [String], rows: [[String]]) {
-        wantsLayer = true
-        layer?.cornerRadius = 6
-        layer?.borderWidth = DetailStyles.hairlineWidth(for: self)
-        layer?.borderColor = NSColor.separatorColor.cgColor
-
-        let columnCount = max(headers.count, rows.map(\.count).max() ?? 0)
-        guard columnCount > 0 else { return }
-
-        func cell(_ text: String, bold: Bool) -> NSView {
-            let label = DetailStyles.makeSelectableValueLabel(
-                text,
-                font: .systemFont(ofSize: 12, weight: bold ? .semibold : .regular),
-                color: .labelColor,
-                alignment: .left
-            )
-            label.lineBreakMode = .byTruncatingTail
-            label.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
-            return label
-        }
-
-        var gridRows: [[NSView]] = []
-        gridRows.append((0..<columnCount).map { cell($0 < headers.count ? headers[$0] : "", bold: true) })
-        for row in rows {
-            gridRows.append((0..<columnCount).map { cell($0 < row.count ? row[$0] : "", bold: false) })
-        }
-
-        let grid = NSGridView(views: gridRows)
-        grid.rowSpacing = 6
-        grid.columnSpacing = 16
-        grid.translatesAutoresizingMaskIntoConstraints = false
-        addSubview(grid)
-        NSLayoutConstraint.activate([
-            grid.leadingAnchor.constraint(equalTo: leadingAnchor, constant: 10),
-            grid.trailingAnchor.constraint(lessThanOrEqualTo: trailingAnchor, constant: -10),
-            grid.topAnchor.constraint(equalTo: topAnchor, constant: 8),
-            grid.bottomAnchor.constraint(equalTo: bottomAnchor, constant: -8),
-        ])
-    }
-
-    override func viewDidChangeBackingProperties() {
-        super.viewDidChangeBackingProperties()
-        layer?.borderWidth = DetailStyles.hairlineWidth(for: self)
-    }
-
-    override func viewDidChangeEffectiveAppearance() {
-        super.viewDidChangeEffectiveAppearance()
-        // Re-resolve the dynamic border color (cgColor snapshots the appearance
-        // at assignment) so a live dark/light switch updates without a rebuild.
-        effectiveAppearance.performAsCurrentDrawingAppearance {
-            layer?.borderColor = NSColor.separatorColor.cgColor
         }
     }
 }
