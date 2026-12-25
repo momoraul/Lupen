@@ -13,6 +13,10 @@ import CoreServices
 ///
 /// The callback signature is kept for source compatibility — `onFileAppend`
 /// passes an empty `Data()` (callers already discarded it with `_`).
+///
+/// Nothing here waits for the stream. Starting one is a call to `fseventsd`,
+/// which takes seconds to answer when that is busy, and callers are on the
+/// main thread.
 final class FileWatcher: @unchecked Sendable {
     private let queue = DispatchQueue(label: "com.momoraul.lupen.filewatcher", qos: .utility)
     /// `queue` access only.
@@ -24,7 +28,8 @@ final class FileWatcher: @unchecked Sendable {
 
     init() {}
 
-    deinit { stopAll() }
+    // Without `queue`: this may be running on it.
+    deinit { tearDownStream() }
 
     /// `onFileAppend` receives an empty `Data()` — FSEvents is path-only and
     /// callers don't read the bytes here.
@@ -32,8 +37,7 @@ final class FileWatcher: @unchecked Sendable {
         onFileAppend: @escaping @Sendable (URL, Data) -> Void,
         onDirectoryChange: @escaping @Sendable () -> Void
     ) {
-        queue.sync { [weak self] in
-            guard let self else { return }
+        queue.async { [self] in
             self.onFileAppend = onFileAppend
             self.onDirectoryChange = onDirectoryChange
         }
@@ -46,9 +50,8 @@ final class FileWatcher: @unchecked Sendable {
     /// `followsFolders`: also report folders that moved or went away, and
     /// events macOS dropped, as a directory change.
     nonisolated func startWatching(directory: URL, followsFolders: Bool = false) {
-        queue.sync { [weak self] in
-            guard let self else { return }
-            self.tearDownStreamLocked()
+        queue.async { [self] in
+            self.tearDownStream()
             self.followsFolders = followsFolders
 
             var context = FSEventStreamContext(
@@ -96,15 +99,18 @@ final class FileWatcher: @unchecked Sendable {
 
     /// Stops watching and releases resources.
     nonisolated func stopAll() {
-        queue.sync { [weak self] in
-            self?.tearDownStreamLocked()
-        }
+        queue.async { [self] in tearDownStream() }
+    }
+
+    /// Test seam: returns once the calls made so far have taken effect.
+    nonisolated func waitUntilSettled() {
+        queue.sync {}
     }
 
     // MARK: - Private
 
-    /// Caller must already be on `queue`.
-    private func tearDownStreamLocked() {
+    /// Caller must already be on `queue`, except for `deinit`.
+    private nonisolated func tearDownStream() {
         guard let stream = self.stream else { return }
         FSEventStreamStop(stream)
         FSEventStreamInvalidate(stream)
