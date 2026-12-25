@@ -38,6 +38,8 @@ struct LiveChanges {
 
     /// Changed since they were last looked at.
     private(set) var paths: Set<String> = []
+    /// Being looked at. The index does not know yet that they changed.
+    private var inHand: Set<String> = []
     /// A file came or went, or events were lost: look at the whole folder.
     private(set) var needsFullScan = false
 
@@ -92,13 +94,22 @@ struct LiveChanges {
     /// A full scan sees every change, so nothing is left to look at but what
     /// it reports back.
     mutating func didStartFullScan(now: Date) {
+        inHand.formUnion(paths)
         paths = []
         needsFullScan = false
         lastFullScan = now
         lastPass = now
     }
 
+    /// The index now says of all that was looked at whether it changed.
+    mutating func didLook() {
+        inHand = []
+    }
+
     // MARK: - Asking
+
+    /// Every change that the index does not know of.
+    var unregistered: Set<String> { paths.union(inHand) }
 
     func isResting(_ path: String, now: Date) -> Bool {
         restEnd(of: path).map { $0 > now } ?? false
@@ -131,6 +142,7 @@ struct LiveChanges {
     mutating func takeDue(now: Date) -> Set<String> {
         let due = paths.filter { !isResting($0, now: now) }
         paths.subtract(due)
+        inHand.formUnion(due)
         if !due.isEmpty { lastPass = now }
         return due
     }

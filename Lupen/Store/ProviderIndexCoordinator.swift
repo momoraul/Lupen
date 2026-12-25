@@ -378,6 +378,7 @@ final class ProviderIndexCoordinator: @unchecked Sendable {
     }
 
     private func scanClaude(_ projectsDirectory: URL, generation: UInt64) throws -> Bool {
+        defer { withState { self.live.didLook() } }
         let now = Date()
         let live: LiveChanges = withState {
             self.live.didStartFullScan(now: now)
@@ -447,7 +448,7 @@ final class ProviderIndexCoordinator: @unchecked Sendable {
 
     /// Sessions whose files hold more than the index does.
     func sessionsAwaitingImport() throws -> Set<String> {
-        let changed = withState { live.paths }
+        let changed = withState { live.unregistered }
         return Set(try store.allSourceFiles().lazy.filter { source in
             changed.contains(source.path) || [.pending, .metadata, .incomplete].contains(source.parseState)
         }.compactMap(\.sessionRawId))
@@ -474,6 +475,7 @@ final class ProviderIndexCoordinator: @unchecked Sendable {
     }
 
     private func runPass(scheduledFor time: Date, generation: UInt64) {
+        defer { withState { live.didLook() } }
         let changed: [String: FileDiscovery.DiscoveredFile]? = withState {
             guard isRunning, lifecycleGeneration == generation, scheduledPass == time else { return nil }
             scheduledPass = nil
