@@ -15,14 +15,14 @@ import Foundation
 enum StepBuilder {
 
     /// Falls back to `.stop` when classification is ambiguous (warning, not error).
-    static func build(from entry: RichEntry) -> Step {
+    static func build(from entry: RichEntry, findsMentionedFiles: Bool = true) -> Step {
         let kind = classify(entry)
         let text = collectText(entry.blocks)
         let thinkingText = collectThinking(entry.blocks)
         let images = collectImages(entry)
         // Collect attachment candidates from any text-bearing Step, not just prompt:
         // Step is a pure data carrier, so we extract from full text without kind filtering.
-        let mentionedFilePaths = FilePathDetector.extract(from: text)
+        let mentionedFilePaths = findsMentionedFiles ? FilePathDetector.extract(from: text) : []
         let toolCalls = collectToolCalls(entry.blocks)
         let toolResult = collectFirstToolResult(entry.blocks)
 

@@ -164,7 +164,7 @@ struct ClaudeDetailImporter: Sendable {
         // Pass 2: assemble the whole unit in one fresh assembler —
         // exactly the legacy semantics (cross-file merge by entry
         // sessionId, sidechain turns, messageId merges, orphan repair).
-        let assembler = ConversationAssembler()
+        let assembler = ConversationAssembler(resolvesAttachments: false)
         var originByKey: [OriginKey: Int] = [:]
         var allEntries: [RichEntry] = []
         for (index, parse) in parses.enumerated() {

@@ -144,7 +144,7 @@ struct ClaudeTailImporter {
         try dropRepeatedLines(in: &parses, from: offset)
 
         // The same steps as in a full import, on these lines only.
-        let assembler = ConversationAssembler()
+        let assembler = ConversationAssembler(resolvesAttachments: false)
         var originByKey: [OriginKey: Int] = [:]
         for (index, parse) in parses.enumerated() {
             assembler.registerParentLinks(parse.rawParentLinks)
