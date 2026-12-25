@@ -118,11 +118,13 @@ final class DashboardWindowController: NSWindowController, NSWindowDelegate {
     /// index does not have yet is selected once it arrives, unless the user
     /// picks another one first.
     ///
-    /// - Parameter sessionId: provider-scoped id (`claudeCode:<uuid>`).
-    func showOverview(sessionId: String) {
+    /// - Parameters:
+    ///   - sessionId: provider-scoped id (`claudeCode:<uuid>`).
+    ///   - sourceId: the source that has it, when the caller knows.
+    func showOverview(sessionId: String, sourceId: String? = nil) {
         showDashboard()
         (window?.contentViewController as? DashboardSplitViewController)?
-            .showOverview(sessionId: sessionId)
+            .showOverview(sessionId: sessionId, sourceId: sourceId)
     }
 
     func windowWillClose(_ notification: Notification) {

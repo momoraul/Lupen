@@ -240,6 +240,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation {
     /// `sqliteFirstActivate`.
     private var sourceIndexFingerprints: [String: String] = [:]
     private var smokeTestCompleted = false
+    /// A link that launched Lupen, when it arrives before the dashboard exists.
+    private var linkAwaitingDashboard: SessionLink?
 
     private func smokeCheckpointMetadata(_ metadata: [String: String] = [:]) -> [String: String] {
         smokeTest?.checkpointMetadata(metadata) ?? metadata
@@ -453,6 +455,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation {
                 provider: startupProvider,
                 codexHome: codexHomeURLFromSettings()
             ))
+        }
+        if let link = linkAwaitingDashboard {
+            linkAwaitingDashboard = nil
+            openSession(link)
         }
         if smokeTest != nil {
             pollSmokeTestCompletion(provider: startupProvider)
@@ -1341,7 +1347,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation {
 
     /// Provides the indexing store for a source, or opens that source's index
     /// DB directly (for read/delete consistency) when its driver isn't active.
-    /// Lets the manage window show any enabled source's sessions.
+    /// Lets the manage window and session links reach any enabled source's
+    /// sessions.
     private func manageSourceStore(for source: SessionSource) -> ProviderStore? {
         if let startup = sqliteFirstStartups[source.id] {
             // Prefer the active store, and release any read-only pool opened
@@ -1429,6 +1436,41 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation {
     /// future surface that can't reach the controller directly).
     @objc private func handleOpenDashboardNotification(_ note: Notification) {
         dashboardController.showDashboard()
+    }
+
+    // MARK: - Session links
+
+    func application(_ application: NSApplication, open urls: [URL]) {
+        for url in urls {
+            guard let link = SessionLink(url: url) else {
+                LoggerService.shared.warning(
+                    "Ignored a link that does not name a session: \(url.absoluteString.prefix(200))",
+                    context: "App"
+                )
+                continue
+            }
+            openSession(link)
+        }
+    }
+
+    private func openSession(_ link: SessionLink) {
+        guard let dashboardController else {
+            linkAwaitingDashboard = link
+            return
+        }
+        let active = settings.activeSourceId
+        let sources = settings.enabledResolvedSources
+        for source in sources.filter({ $0.id == active }) + sources.filter({ $0.id != active }) {
+            if let id = try? manageSourceStore(for: source)?.listedSessionId(rawId: link.rawSessionId) {
+                dashboardController.showOverview(sessionId: id, sourceId: source.id)
+                return
+            }
+        }
+        // Most likely a session too new to be indexed.
+        LoggerService.shared.info("Linked session \(link.rawSessionId) is not indexed yet", context: "App")
+        dashboardController.showOverview(
+            sessionId: ProviderScopedID(provider: .claudeCode, rawSessionId: link.rawSessionId).value
+        )
     }
 
     // MARK: - Logs window (Window ▸ Logs…)

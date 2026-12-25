@@ -2429,12 +2429,13 @@ extension SessionListViewController {
     // MARK: Reveal
 
     /// Select a session on behalf of another surface, undoing whatever hides
-    /// it: the other provider, a search, a collapsed or paged group.
-    func revealSession(id: String) {
-        let builtinSourceId = ProviderKind.claudeCode.rawValue
-        if id.hasPrefix(builtinSourceId), settings.activeSourceId != builtinSourceId,
-           !store.sessions.contains(where: { $0.id == id }) {
-            settings.setActiveSource(id: builtinSourceId)
+    /// it: another source, a search, a collapsed or paged group. Without a
+    /// `sourceId` a Claude Code session is taken to be in the built-in source.
+    func revealSession(id: String, sourceId: String? = nil) {
+        let claudeCode = ProviderKind.claudeCode.rawValue
+        if let source = sourceId ?? (id.hasPrefix(claudeCode) ? claudeCode : nil),
+           settings.activeSourceId != source, !store.sessions.contains(where: { $0.id == id }) {
+            settings.setActiveSource(id: source)
         }
         pendingRevealSessionId = id
         // The rows may be the same as last time; the selection is not.

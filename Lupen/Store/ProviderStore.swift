@@ -83,6 +83,20 @@ extension ProviderStore: SessionListRepository {
         }
     }
 
+    func listedSessionId(rawId: String) throws -> String? {
+        try database.pool.read { db in
+            try String.fetchOne(
+                db,
+                sql: """
+                    SELECT COALESCE(leaf.id, s.id) FROM sessions s
+                    LEFT JOIN sessions leaf ON leaf.raw_id = s.superseded_by
+                    WHERE s.raw_id = ?
+                    """,
+                arguments: [rawId]
+            )
+        }
+    }
+
     private static func sessionRow(from row: Row) -> StoreSessionRow {
         StoreSessionRow(
             id: row["id"],

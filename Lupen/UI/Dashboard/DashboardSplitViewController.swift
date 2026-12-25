@@ -483,9 +483,9 @@ final class DashboardSplitViewController: NSSplitViewController {
     }
 
     /// Overview of one session, whatever the sidebar currently shows.
-    func showOverview(sessionId: String) {
+    func showOverview(sessionId: String, sourceId: String? = nil) {
         setPaneMode(.overview)
-        sessionListVC.revealSession(id: sessionId)
+        sessionListVC.revealSession(id: sessionId, sourceId: sourceId)
     }
 
     private func applyPaneMode() {
