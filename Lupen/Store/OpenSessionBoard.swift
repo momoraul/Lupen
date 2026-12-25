@@ -36,6 +36,8 @@ final class OpenSessionBoard {
             }
         }
 
+        @MainActor var agentName: String { SessionOverviewWording.agentName(for: scopedSessionId) }
+
         var lastAskedAt: Date {
             overview?.lastAsk.askedAt ?? session.startedAt ?? .distantPast
         }
@@ -85,6 +87,16 @@ final class OpenSessionBoard {
         guard case .sessions(let sessions) = listing else { return .unknown }
         let rawId = ProviderScopedID.rawID(from: sessionId)
         return sessions.first { $0.sessionId == rawId }?.activity ?? .unknown
+    }
+
+    /// All of an answer, as it was written.
+    func text(of answer: SessionOverview.Answer, in entry: Entry) async -> String? {
+        guard let source else { return nil }
+        return await loader.text(of: answer, sessionId: entry.scopedSessionId, source: source)
+    }
+
+    private var source: SQLiteConversationSource? {
+        store.sqliteConversationSource.flatMap { $0.provider == .claudeCode ? $0 : nil }
     }
 
     /// A name someone gave the session, then what the sidebar calls it, then
@@ -181,7 +193,7 @@ final class OpenSessionBoard {
 
     private func loadEntries() async -> [Entry]? {
         guard case .sessions(let sessions) = listing else { return nil }
-        let source = store.sqliteConversationSource.flatMap { $0.provider == .claudeCode ? $0 : nil }
+        let source = source
         let openIds = Set(sessions.map(\.sessionId))
         let indexed = Dictionary(
             store.sessions.lazy

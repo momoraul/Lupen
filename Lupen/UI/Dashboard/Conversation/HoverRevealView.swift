@@ -42,7 +42,8 @@ class HoverRevealView: NSView {
         guard hoverRevealButton != nil else { return }
         let area = NSTrackingArea(
             rect: .zero,
-            options: [.mouseEnteredAndExited, .activeInActiveApp, .inVisibleRect],
+            // A floating panel is used while another app is active.
+            options: [.mouseEnteredAndExited, .activeAlways, .inVisibleRect],
             owner: self
         )
         addTrackingArea(area)

@@ -140,7 +140,7 @@ final class DashboardSplitViewController: NSSplitViewController {
         )
         self.turnOutlineVC = TurnOutlineViewController(store: store)
         self.detailVC = DetailViewController(store: store)
-        self.overviewVC = SessionOverviewViewController(store: store, board: openSessionBoard)
+        self.overviewVC = SessionOverviewViewController(store: store, board: openSessionBoard, defaults: defaults)
         self.paneMode = DashboardPaneMode.stored(in: defaults)
         super.init(nibName: nil, bundle: nil)
     }

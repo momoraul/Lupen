@@ -7,20 +7,21 @@
 
 import AppKit
 
-/// A row whose labels wrap. The owner knows the content width, so it hands it
-/// down instead of letting every label discover its own over several passes.
+/// Something laid out by hand for a width it is given. Nothing of it reaches
+/// Auto Layout, so wrapping text cannot hold on to the width of the window.
 @MainActor
-protocol OverviewWrappingRow: NSView {
-    func fit(width: CGFloat)
+protocol WidthFitting: NSView {
+    /// Places everything in it and says how tall that is.
+    func fit(width: CGFloat) -> CGFloat
 }
 
 @MainActor
 enum OverviewRowStyle {
     /// Three sizes: the heading, what is read, and what names it.
     static let headingFont: NSFont = .systemFont(ofSize: 20, weight: .semibold)
-    static let bodyFont: NSFont = .systemFont(ofSize: 13.5)
-    static let strongFont: NSFont = .systemFont(ofSize: 13.5, weight: .medium)
-    static let captionFont: NSFont = .systemFont(ofSize: 11, weight: .semibold)
+    static let bodyFont: NSFont = .systemFont(ofSize: 13)
+    static let strongFont: NSFont = .systemFont(ofSize: 13, weight: .semibold)
+    static let captionFont: NSFont = .systemFont(ofSize: 11.5, weight: .semibold)
     static let detailFont: NSFont = .monospacedDigitSystemFont(ofSize: 11, weight: .regular)
 
     static func label(_ text: NSAttributedString, lines: Int = 0) -> NSTextField {
@@ -29,8 +30,6 @@ enum OverviewRowStyle {
         label.lineBreakMode = lines == 1 ? .byTruncatingTail : .byWordWrapping
         label.cell?.wraps = lines != 1
         label.cell?.truncatesLastVisibleLine = true
-        label.translatesAutoresizingMaskIntoConstraints = false
-        label.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
         return label
     }
 
@@ -38,7 +37,7 @@ enum OverviewRowStyle {
         let paragraph = NSMutableParagraphStyle()
         paragraph.lineBreakMode = wraps ? .byWordWrapping : .byTruncatingTail
         paragraph.lineBreakStrategy = .hangulWordPriority
-        paragraph.lineSpacing = wraps ? 2 : 0
+        paragraph.lineSpacing = wraps ? 3 : 0
         let text = NSMutableAttributedString(attributedString: InlineImageSymbol.promotingImageGlyphs(
             string, font: font, color: color, attachmentColor: InlineImageSymbol.defaultDimTint
         ))
@@ -54,109 +53,90 @@ enum OverviewRowStyle {
             )
         return NSAttributedString(attachment: attachment)
     }
+}
 
-    /// `ok ↪ “the question it answers”`
-    @MainActor static func ask(_ exchange: SessionOverview.Exchange, font: NSFont) -> NSAttributedString {
-        let result = NSMutableAttributedString(
-            attributedString: text(exchange.ask, font: font, color: .labelColor)
-        )
-        if let question = SessionOverviewWording.repliesTo(exchange) {
-            result.append(text(" \(question)", font: font, color: .secondaryLabelColor))
-        }
-        return result
+extension NSTextField {
+    /// Gives a label its place.
+    /// - Returns: its height.
+    @discardableResult
+    fileprivate func place(x: CGFloat, y: CGFloat, width: CGFloat) -> CGFloat {
+        let width = max(20, width)
+        let height = ceil(sizeThatFits(NSSize(width: width, height: .greatestFiniteMagnitude)).height)
+        frame = NSRect(x: x, y: y, width: width, height: height)
+        return height
     }
+
+    /// Puts a one-line label on the first line of another.
+    fileprivate func place(x: CGFloat, onFirstLineOf other: NSTextField, width: CGFloat) {
+        let height = ceil(sizeThatFits(NSSize(width: width, height: .greatestFiniteMagnitude)).height)
+        let y = other.frame.minY + other.firstBaselineOffsetFromTop - firstBaselineOffsetFromTop
+        frame = NSRect(x: x, y: y, width: width, height: height)
+    }
+}
+
+class OverviewRow: NSView, WidthFitting {
+    override var isFlipped: Bool { true }
+
+    /// Left free above it. The first row ignores it.
+    var spacingAbove: CGFloat = 0
+
+    func fit(width: CGFloat) -> CGFloat { 0 }
 }
 
 // MARK: - Text
 
-/// Texts under one another, in a tinted block when they are the thing to look
-/// at first.
-final class OverviewTextRow: NSView, OverviewWrappingRow {
-    private static let blockPadding = NSEdgeInsets(top: 8, left: 14, bottom: 9, right: 12)
-
+/// Texts under one another that can be selected.
+final class OverviewTextRow: OverviewRow {
     private let labels: [NSTextField]
-    private let insets: NSEdgeInsets
-    private let blockColor: NSColor?
+    private let leading: CGFloat
+    private let spacing: CGFloat
 
-    /// - Parameters:
-    ///   - firstTextLines: 0 for as many as it takes.
-    ///   - insets: outside the block.
-    init(
-        _ texts: [NSAttributedString], firstTextLines: Int = 0, insets: NSEdgeInsets, spacing: CGFloat = 4,
-        blockColor: NSColor? = nil
-    ) {
+    /// - Parameter firstTextLines: 0 for as many as it takes.
+    init(_ texts: [NSAttributedString], firstTextLines: Int = 0, leading: CGFloat = 6, spacing: CGFloat = 5) {
         labels = texts.enumerated().map { OverviewRowStyle.label($1, lines: $0 == 0 ? firstTextLines : 0) }
-        self.insets = insets
-        self.blockColor = blockColor
+        self.leading = leading
+        self.spacing = spacing
         super.init(frame: .zero)
-        translatesAutoresizingMaskIntoConstraints = false
         for label in labels {
             // Keeps fonts and colors when a click turns the label into an editor.
             label.allowsEditingTextAttributes = true
             label.isSelectable = true
+            addSubview(label)
         }
-
-        let stack = NSStackView(views: labels)
-        stack.orientation = .vertical
-        stack.alignment = .leading
-        stack.spacing = spacing
-        stack.translatesAutoresizingMaskIntoConstraints = false
-        addSubview(stack)
-        let padding = padding
-        NSLayoutConstraint.activate([
-            stack.topAnchor.constraint(equalTo: topAnchor, constant: padding.top),
-            stack.leadingAnchor.constraint(equalTo: leadingAnchor, constant: padding.left),
-            stack.trailingAnchor.constraint(lessThanOrEqualTo: trailingAnchor, constant: -padding.right),
-            stack.bottomAnchor.constraint(equalTo: bottomAnchor, constant: -padding.bottom),
-        ])
     }
 
     @available(*, unavailable)
     required init?(coder: NSCoder) { fatalError() }
 
-    private var padding: NSEdgeInsets {
-        guard blockColor != nil else { return insets }
-        let block = Self.blockPadding
-        return NSEdgeInsets(
-            top: insets.top + block.top, left: insets.left + block.left,
-            bottom: insets.bottom + block.bottom, right: insets.right + block.right
-        )
-    }
-
-    func fit(width: CGFloat) {
-        for label in labels { label.preferredMaxLayoutWidth = max(80, width - padding.left - padding.right) }
-    }
-
-    override func draw(_ dirtyRect: NSRect) {
-        guard let blockColor else { return }
-        let block = NSRect(
-            x: insets.left, y: insets.bottom,
-            width: bounds.width - insets.left - insets.right,
-            height: bounds.height - insets.top - insets.bottom
-        )
-        NSBezierPath(roundedRect: block, xRadius: 7, yRadius: 7).addClip()
-        blockColor.withAlphaComponent(0.1).setFill()
-        block.fill()
-        blockColor.setFill()
-        NSRect(x: block.minX, y: block.minY, width: 3.5, height: block.height).fill()
+    override func fit(width: CGFloat) -> CGFloat {
+        var y: CGFloat = 0
+        for label in labels { y += label.place(x: leading, y: y, width: width - leading - 6) + spacing }
+        return max(0, y - spacing)
     }
 }
 
 // MARK: - Clickable rows
 
-/// Hover, click, Space/Return and VoiceOver press for a row that is a button
-/// in all but looks.
-class OverviewClickableRow: NSView {
-    var onClick: (() -> Void)?
+/// Hover, click and VoiceOver press for a row that is a button in all but
+/// looks. The keyboard goes through the list.
+class OverviewClickableRow: OverviewRow {
+    /// - Parameter clicks: 2 for a double click.
+    var onClick: ((_ clicks: Int) -> Void)?
+    var makeMenu: (() -> NSMenu)?
 
-    private var isHovered = false {
-        didSet { if oldValue != isHovered { needsDisplay = true } }
+    /// Where the keyboard is.
+    var hasCursor = false { didSet { if oldValue != hasCursor { needsDisplay = true } } }
+    var isChosen = false {
+        didSet {
+            guard oldValue != isChosen else { return }
+            needsDisplay = true
+            setAccessibilitySelected(isChosen)
+        }
     }
+    private(set) var isHovered = false { didSet { if oldValue != isHovered { needsDisplay = true } } }
 
     override init(frame frameRect: NSRect) {
         super.init(frame: frameRect)
-        translatesAutoresizingMaskIntoConstraints = false
-        focusRingType = .exterior
         setAccessibilityElement(true)
         setAccessibilityRole(.button)
     }
@@ -164,10 +144,21 @@ class OverviewClickableRow: NSView {
     @available(*, unavailable)
     required init?(coder: NSCoder) { fatalError() }
 
+    /// Under the row's own drawing.
+    func drawBackground() {
+        let opacity: CGFloat = isChosen ? 0.09 : isHovered ? 0.05 : 0
+        guard opacity > 0 else { return }
+        NSColor.labelColor.withAlphaComponent(opacity).setFill()
+        NSBezierPath(roundedRect: bounds, xRadius: 7, yRadius: 7).fill()
+    }
+
     override func draw(_ dirtyRect: NSRect) {
-        guard isHovered else { return }
-        NSColor.labelColor.withAlphaComponent(0.06).setFill()
-        NSBezierPath(roundedRect: bounds, xRadius: 5, yRadius: 5).fill()
+        drawBackground()
+        guard hasCursor else { return }
+        NSColor.controlAccentColor.setStroke()
+        let outline = NSBezierPath(roundedRect: bounds.insetBy(dx: 1, dy: 1), xRadius: 6, yRadius: 6)
+        outline.lineWidth = 2
+        outline.stroke()
     }
 
     override func updateTrackingAreas() {
@@ -189,164 +180,305 @@ class OverviewClickableRow: NSView {
     override func mouseDown(with event: NSEvent) {}
 
     override func mouseUp(with event: NSEvent) {
-        if bounds.contains(convert(event.locationInWindow, from: nil)) { onClick?() }
+        if bounds.contains(convert(event.locationInWindow, from: nil)) { onClick?(event.clickCount) }
     }
 
-    override var acceptsFirstResponder: Bool { true }
-    override var canBecomeKeyView: Bool { NSApp.isFullKeyboardAccessEnabled && !isHiddenOrHasHiddenAncestor }
-
-    override func keyDown(with event: NSEvent) {
-        if event.charactersIgnoringModifiers == " " || event.charactersIgnoringModifiers == "\r" {
-            onClick?()
-        } else {
-            super.keyDown(with: event)
-        }
-    }
-
-    override var focusRingMaskBounds: NSRect { bounds }
-    override func drawFocusRingMask() {
-        NSBezierPath(roundedRect: bounds, xRadius: 5, yRadius: 5).fill()
-    }
+    override func menu(for event: NSEvent) -> NSMenu? { makeMenu?() }
 
     override func accessibilityPerformPress() -> Bool {
-        onClick?()
+        onClick?(1)
         return onClick != nil
     }
 }
 
-/// A time or a day on the left, what it is about, and a detail on the right.
-class OverviewEntryRow: OverviewClickableRow, OverviewWrappingRow {
-    /// Wide enough for "Yesterday", and the same for every row so that all
-    /// texts start at one edge.
-    static let textLeading: CGFloat = 84
-    private static let inset: CGFloat = 6
-    private static let gap: CGFloat = 12
+/// What was asked and answered at one time. The last exchange is a tinted
+/// block headed by the state of the session.
+final class OverviewExchangeRow: OverviewClickableRow {
 
-    private let labels: [NSTextField]
-    private let trailing: NSView?
-
-    init(leading: String, texts: [(NSAttributedString, lines: Int)], trailing: NSView? = nil) {
-        labels = texts.map { OverviewRowStyle.label($0.0, lines: $0.lines) }
-        self.trailing = trailing
-        super.init(frame: .zero)
-
-        let leadingLabel = OverviewRowStyle.label(OverviewRowStyle.text(
-            leading, font: OverviewRowStyle.detailFont, color: .secondaryLabelColor, wraps: false
-        ), lines: 1)
-        let stack = NSStackView(views: labels)
-        stack.orientation = .vertical
-        stack.alignment = .leading
-        stack.spacing = 2
-        stack.translatesAutoresizingMaskIntoConstraints = false
-        addSubview(leadingLabel)
-        addSubview(stack)
-        var constraints = [
-            leadingLabel.leadingAnchor.constraint(equalTo: leadingAnchor, constant: Self.inset),
-            leadingLabel.widthAnchor.constraint(equalToConstant: Self.textLeading - 2 * Self.inset),
-            stack.topAnchor.constraint(equalTo: topAnchor, constant: 5),
-            stack.bottomAnchor.constraint(equalTo: bottomAnchor, constant: -5),
-            stack.leadingAnchor.constraint(equalTo: leadingAnchor, constant: Self.textLeading),
-            stack.trailingAnchor.constraint(
-                lessThanOrEqualTo: trailing?.leadingAnchor ?? trailingAnchor,
-                constant: trailing == nil ? -Self.inset : -Self.gap
-            ),
-        ]
-        if let first = labels.first {
-            constraints.append(leadingLabel.firstBaselineAnchor.constraint(equalTo: first.firstBaselineAnchor))
-        }
-        if let trailing, let first = labels.first {
-            trailing.translatesAutoresizingMaskIntoConstraints = false
-            addSubview(trailing)
-            constraints += [
-                trailing.trailingAnchor.constraint(equalTo: trailingAnchor, constant: -Self.inset),
-                trailing.firstBaselineAnchor.constraint(equalTo: first.firstBaselineAnchor),
-            ]
-        }
-        NSLayoutConstraint.activate(constraints)
+    struct Header {
+        let state: SessionOverview.State
+        let name: String
+        let detail: String
     }
 
-    func fit(width: CGFloat) {
-        let trailingWidth = trailing.map { $0.fittingSize.width + Self.gap } ?? 0
-        for label in labels {
-            label.preferredMaxLayoutWidth = max(80, width - Self.textLeading - trailingWidth - Self.inset)
+    static let linesLeading: CGFloat = 46
+    private static let timeLeading: CGFloat = 6
+
+    let exchange: SessionOverview.Exchange
+    /// Not where it follows a heading or the block.
+    var hasSeparator = false
+
+    private let lines: DialogueLinesView
+    private let captions: [NSTextField]
+    private let tint: NSColor?
+    /// Gray glares where a color of the same strength does not.
+    private var tintStrength: CGFloat = 1
+
+    /// - Parameter isOpen: all of the answer follows, so all of the ask is shown.
+    init(
+        exchange: SessionOverview.Exchange, lines: [DialogueLine], isOpen: Bool, stamp: SessionOverviewWording.TimeStamp
+    ) {
+        self.exchange = exchange
+        self.lines = DialogueLinesView(lines, askLimit: isOpen ? 0 : 2)
+        captions = [stamp.day, stamp.clock].compactMap(\.self).map {
+            OverviewRowStyle.label(OverviewRowStyle.text(
+                $0, font: OverviewRowStyle.detailFont, color: .secondaryLabelColor, wraps: false
+            ), lines: 1)
         }
+        tint = nil
+        super.init(frame: .zero)
+        finish(describing: lines, after: [stamp.day, stamp.clock].compactMap(\.self).joined(separator: " "))
+    }
+
+    /// - Parameter hint: what a click does, where that does not show already.
+    init(exchange: SessionOverview.Exchange, lines: [DialogueLine], isOpen: Bool, hint: String?, header: Header) {
+        self.exchange = exchange
+        self.lines = DialogueLinesView(lines, askLimit: isOpen ? 0 : 5, hint: hint)
+        let color = SessionOverviewWording.stateColor(header.state)
+        captions = [
+            (header.name, OverviewRowStyle.captionFont, color),
+            (header.detail, OverviewRowStyle.detailFont, NSColor.secondaryLabelColor),
+        ].map { text, font, color in
+            OverviewRowStyle.label(OverviewRowStyle.text(text, font: font, color: color, wraps: false), lines: 1)
+        }
+        tint = color
+        tintStrength = header.state == .done ? 0.5 : 1
+        super.init(frame: .zero)
+        finish(describing: lines, after: "\(header.name) \(header.detail)")
+    }
+
+    private func finish(describing lines: [DialogueLine], after caption: String) {
+        captions.forEach(addSubview)
+        addSubview(self.lines)
+        toolTip = lines.map { "\($0.label): \($0.allText)" }.joined(separator: "\n\n")
+        setAccessibilityLabel(([caption] + lines.map { "\($0.label): \($0.allText)" }).joined(separator: ", "))
+        setAccessibilityHelp("Shows the full answer")
+    }
+
+    @available(*, unavailable)
+    required init?(coder: NSCoder) { fatalError() }
+
+    override func fit(width: CGFloat) -> CGFloat {
+        tint == nil ? fitUnderTime(width: width) : fitBlock(width: width)
+    }
+
+    private func fitUnderTime(width: CGFloat) -> CGFloat {
+        let height = lines.fit(width: width - Self.linesLeading - 6)
+        lines.frame = NSRect(x: Self.linesLeading, y: 9, width: width - Self.linesLeading - 6, height: height)
+        var y = lines.frame.minY + lines.firstBaseline - (captions.first?.firstBaselineOffsetFromTop ?? 0)
+        for caption in captions {
+            y += caption.place(x: Self.timeLeading, y: y, width: Self.linesLeading - Self.timeLeading) + 1
+        }
+        return max(lines.frame.maxY, y) + 9
+    }
+
+    private func fitBlock(width: CGFloat) -> CGFloat {
+        let leading: CGFloat = 8
+        var x = leading + DialogueLinesView.inset
+        for caption in captions {
+            let size = caption.sizeThatFits(NSSize(width: width, height: .greatestFiniteMagnitude))
+            if let first = captions.first, first !== caption {
+                caption.place(x: x, onFirstLineOf: first, width: max(20, width - x - 8))
+            } else {
+                caption.place(x: x, y: 9, width: ceil(size.width))
+            }
+            x += ceil(size.width) + 4
+        }
+        let top = (captions.first?.frame.maxY ?? 0) + 5
+        let height = lines.fit(width: width - leading - 8)
+        lines.frame = NSRect(x: leading, y: top, width: width - leading - 8, height: height)
+        return lines.frame.maxY + 9
+    }
+
+    override func drawBackground() {
+        guard let tint else {
+            super.drawBackground()
+            if hasSeparator, !isChosen {
+                NSColor.separatorColor.setFill()
+                NSRect(x: 6, y: 0, width: bounds.width - 12, height: DetailStyles.hairlineWidth(for: self)).fill()
+            }
+            return
+        }
+        NSGraphicsContext.saveGraphicsState()
+        NSBezierPath(roundedRect: bounds, xRadius: 7, yRadius: 7).addClip()
+        tint.withAlphaComponent((isChosen ? 0.2 : isHovered ? 0.14 : 0.1) * tintStrength).setFill()
+        bounds.fill()
+        tint.setFill()
+        NSRect(x: 0, y: 0, width: 3.5, height: bounds.height).fill()
+        NSGraphicsContext.restoreGraphicsState()
+    }
+}
+
+/// `You | what was asked`, one under another. What the user said has a band.
+final class DialogueLinesView: OverviewRow {
+    static let inset: CGFloat = 8
+    private static let labelWidth: CGFloat = 86
+
+    private struct Entry {
+        let kind: DialogueLine.Kind
+        let label: NSTextField
+        let text: NSTextField
+    }
+
+    private let entries: [Entry]
+    private var bands: [NSRect] = []
+
+    private let hint: NSTextField?
+    /// How many entries stand above the hint: it goes with the answer.
+    private let hintIndex: Int
+
+    /// - Parameter askLimit: in lines. 0 shows all of it.
+    init(_ lines: [DialogueLine], askLimit: Int, hint: String? = nil) {
+        self.hint = hint.map {
+            OverviewRowStyle.label(OverviewRowStyle.text(
+                $0, font: .systemFont(ofSize: 12), color: .linkColor, wraps: false
+            ), lines: 1)
+        }
+        hintIndex = (lines.lastIndex { [.question, .ask, .answer].contains($0.kind) } ?? -1) + 1
+        entries = lines.map { line in
+            let look = Self.look(of: line, askLimit: askLimit)
+            return Entry(
+                kind: line.kind,
+                label: OverviewRowStyle.label(OverviewRowStyle.text(
+                    line.label, font: OverviewRowStyle.captionFont, color: look.labelColor, wraps: false
+                ), lines: 1),
+                text: OverviewRowStyle.label(
+                    OverviewRowStyle.text(line.allText, font: look.font, color: look.color),
+                    lines: look.lines + line.items.count
+                )
+            )
+        }
+        super.init(frame: .zero)
+        for entry in entries {
+            addSubview(entry.label)
+            addSubview(entry.text)
+        }
+        self.hint.map(addSubview)
+    }
+
+    @available(*, unavailable)
+    required init?(coder: NSCoder) { fatalError() }
+
+    private static func look(
+        of line: DialogueLine, askLimit: Int
+    ) -> (labelColor: NSColor, font: NSFont, color: NSColor, lines: Int) {
+        switch line.kind {
+        case .question: (.secondaryLabelColor, OverviewRowStyle.bodyFont, .secondaryLabelColor, 2)
+        case .ask:
+            (
+                SessionOverviewWording.askColor,
+                // Bold is hard to read at length.
+                askLimit == 0 && DialogueLine.isLong(ask: line.text) ? OverviewRowStyle.bodyFont : OverviewRowStyle.strongFont,
+                .labelColor, askLimit
+            )
+        case .answer: (.secondaryLabelColor, OverviewRowStyle.bodyFont, .labelColor, 3)
+        case .decision:
+            (SessionOverviewWording.stateColor(.waiting), OverviewRowStyle.strongFont, .labelColor, 4)
+        case .next: (.secondaryLabelColor, OverviewRowStyle.strongFont, .labelColor, 4)
+        case .stopped: (SessionOverviewWording.stateColor(.stopped), OverviewRowStyle.strongFont, .labelColor, 4)
+        case .commits: (.secondaryLabelColor, OverviewRowStyle.bodyFont, .secondaryLabelColor, 1)
+        }
+    }
+
+    /// From the top of the view.
+    var firstBaseline: CGFloat {
+        entries.first.map { $0.text.frame.minY + $0.text.firstBaselineOffsetFromTop } ?? 0
+    }
+
+    override func fit(width: CGFloat) -> CGFloat {
+        bands = []
+        var y: CGFloat = 0
+        let textLeading = Self.inset + Self.labelWidth
+        for (index, entry) in entries.enumerated() {
+            let padding: CGFloat = entry.kind == .ask ? 4 : 1
+            let height = entry.text.place(x: textLeading, y: y + padding, width: width - textLeading - Self.inset)
+            entry.label.place(x: Self.inset, onFirstLineOf: entry.text, width: Self.labelWidth)
+            let row = NSRect(x: 0, y: y, width: width, height: height + 2 * padding)
+            if entry.kind == .ask { bands.append(row) }
+            y = row.maxY + 2
+            if let hint, index + 1 == hintIndex {
+                y += hint.place(x: textLeading, y: y, width: width - textLeading - Self.inset) + 4
+            }
+        }
+        needsDisplay = true
+        return max(0, y - 2)
+    }
+
+    override func draw(_ dirtyRect: NSRect) {
+        SessionOverviewWording.askBandColor.setFill()
+        for band in bands { NSBezierPath(roundedRect: band, xRadius: 6, yRadius: 6).fill() }
     }
 }
 
 /// `Yesterday | what the work was about | 3 commits ›`
-final class OverviewChapterRowView: OverviewEntryRow {
+final class OverviewChapterRow: OverviewClickableRow {
+    /// Wide enough for "Yesterday".
+    static let textLeading: CGFloat = 76
+
+    private let day: NSTextField
+    private let subject: NSTextField
+    private let trailing: NSTextField
 
     init(row: ChapterList.Row, isExpanded: Bool) {
-        let subject = row.chapter.subject
-        let commits = row.chapter.commits.isEmpty
-            ? "" : SessionOverviewWording.count(row.chapter.commits.count, "commit")
-        let trailing = NSMutableAttributedString(attributedString: OverviewRowStyle.text(
-            commits.isEmpty ? "" : "\(commits)  ",
+        let chapter = row.chapter
+        let isNamedBelow = isExpanded && chapter.isNamedByOnlyAsk
+        let commits = chapter.commits.isEmpty ? "" : SessionOverviewWording.count(chapter.commits.count, "commit")
+        day = OverviewRowStyle.label(OverviewRowStyle.text(
+            row.day.map { SessionOverviewWording.dayName($0) } ?? "",
+            font: OverviewRowStyle.detailFont, color: .secondaryLabelColor, wraps: false
+        ), lines: 1)
+        subject = OverviewRowStyle.label(OverviewRowStyle.text(
+            isNamedBelow ? SessionOverviewWording.count(1, "prompt") : chapter.subject,
+            font: isExpanded && !isNamedBelow ? OverviewRowStyle.strongFont : OverviewRowStyle.bodyFont,
+            color: isNamedBelow ? .secondaryLabelColor : .labelColor
+        ), lines: isExpanded ? 0 : 2)
+        let detail = NSMutableAttributedString(attributedString: OverviewRowStyle.text(
+            commits.isEmpty || isNamedBelow ? "" : "\(commits)  ",
             font: OverviewRowStyle.detailFont, color: .secondaryLabelColor, wraps: false
         ))
-        trailing.append(OverviewRowStyle.symbol(isExpanded ? "chevron.down" : "chevron.right"))
-        let trailingLabel = OverviewRowStyle.label(trailing, lines: 1)
-        trailingLabel.setContentCompressionResistancePriority(.required, for: .horizontal)
-        trailingLabel.setContentHuggingPriority(.required, for: .horizontal)
-        super.init(
-            leading: row.day.map { SessionOverviewWording.dayName($0) } ?? "",
-            texts: [(OverviewRowStyle.text(
-                subject,
-                font: isExpanded ? .systemFont(ofSize: 13.5, weight: .semibold) : OverviewRowStyle.bodyFont,
-                color: .labelColor
-            ), isExpanded ? 0 : 2)],
-            trailing: trailingLabel
-        )
+        detail.append(OverviewRowStyle.symbol(isExpanded ? "chevron.down" : "chevron.right"))
+        trailing = OverviewRowStyle.label(detail, lines: 1)
+        super.init(frame: .zero)
+        for label in [day, subject, trailing] { addSubview(label) }
+        toolTip = chapter.subject
         setAccessibilityRole(.disclosureTriangle)
-        let day = SessionOverviewWording.dayName(row.chapter.lastAskedAt)
-        setAccessibilityLabel([day, subject, commits].filter { !$0.isEmpty }.joined(separator: ", "))
+        setAccessibilityLabel([
+            SessionOverviewWording.dayName(chapter.lastAskedAt), chapter.subject, commits,
+        ].filter { !$0.isEmpty }.joined(separator: ", "))
         setAccessibilityExpanded(isExpanded)
     }
-}
 
-/// `23:17 | what was asked, and below it what was answered and committed`
-final class OverviewExchangeRowView: OverviewEntryRow {
-    private static let commitLimit = 10
+    @available(*, unavailable)
+    required init?(coder: NSCoder) { fatalError() }
 
-    /// - Parameters:
-    ///   - pending: state of an exchange that has no outcome yet.
-    ///   - isQuoted: the ask is already on screen in full.
-    init(
-        exchange: SessionOverview.Exchange, time: String, pending: (text: String, color: NSColor)?, isQuoted: Bool
-    ) {
-        let outcome = pending?.text ?? exchange.outcome ?? "No answer"
-        var texts = [
-            (OverviewRowStyle.ask(exchange, font: .systemFont(ofSize: 13)), lines: isQuoted ? 1 : 2),
-            (OverviewRowStyle.text(
-                pending == nil ? "→ \(outcome)" : outcome,
-                font: .systemFont(ofSize: 13), color: pending?.color ?? .secondaryLabelColor
-            ), lines: 2),
-        ]
-        let commits = exchange.commits.reversed()
-        if !commits.isEmpty {
-            let count = SessionOverviewWording.count(commits.count, "commit")
-            texts.append((OverviewRowStyle.text(
-                count, font: OverviewRowStyle.captionFont, color: .secondaryLabelColor
-            ), lines: 1))
-            texts += commits.prefix(Self.commitLimit).map {
-                (OverviewRowStyle.text("• \($0.title)", font: .systemFont(ofSize: 13), color: .labelColor), lines: 1)
-            }
-        }
-        super.init(leading: time, texts: texts)
-        let titles = commits.map(\.title)
-        setAccessibilityLabel(([time, exchange.ask, outcome] + titles).joined(separator: ", "))
-        setAccessibilityHelp("Shows this turn in Turns")
-        toolTip = (["\(exchange.ask)\n→ \(outcome)"] + titles.map { "• \($0)" }).joined(separator: "\n")
+    override func fit(width: CGFloat) -> CGFloat {
+        let trailingWidth = ceil(trailing.sizeThatFits(NSSize(width: width, height: 100)).width)
+        subject.place(x: Self.textLeading, y: 5, width: width - Self.textLeading - trailingWidth - 18)
+        day.place(x: 6, onFirstLineOf: subject, width: Self.textLeading - 8)
+        trailing.place(x: width - trailingWidth - 6, onFirstLineOf: subject, width: trailingWidth)
+        return subject.frame.maxY + 5
     }
 }
 
 /// `12 more`
-final class OverviewMoreRowView: OverviewEntryRow {
+final class OverviewMoreRow: OverviewClickableRow {
+    private let label: NSTextField
+    private let leading: CGFloat
 
-    init(count: Int) {
-        super.init(leading: "", texts: [(OverviewRowStyle.text(
+    init(count: Int, leading: CGFloat) {
+        label = OverviewRowStyle.label(OverviewRowStyle.text(
             "\(count) more", font: .systemFont(ofSize: 12), color: .secondaryLabelColor, wraps: false
-        ), 1)])
+        ), lines: 1)
+        self.leading = leading
+        super.init(frame: .zero)
+        addSubview(label)
         setAccessibilityLabel("Show \(count) more")
+    }
+
+    @available(*, unavailable)
+    required init?(coder: NSCoder) { fatalError() }
+
+    override func fit(width: CGFloat) -> CGFloat {
+        5 + label.place(x: leading, y: 5, width: width - leading - 6) + 5
     }
 }

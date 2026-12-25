@@ -70,23 +70,15 @@ enum SessionOverviewWording {
         case .stopped(let reason): return summary(of: reason)
         case .working where !OverviewText.isShortReply(overview.lastAsk.ask):
             return OverviewText.withoutImageMarks(overview.lastAsk.ask)
-        case .working, .recap, .reply: return overview.subject
+        case .working, .recap, .answered: return overview.subject
         }
     }
 
-    /// The question a reply such as "ok" answers, marked as in `Turns`.
-    static func repliesTo(_ exchange: SessionOverview.Exchange) -> String? {
-        exchange.repliesTo.map { "↪ “\($0)”" }
+    static func agentName(for sessionId: String) -> String {
+        ProviderScopedID(value: sessionId)?.provider == .codex ? "Codex" : "Claude"
     }
 
     static func count(_ count: Int, _ noun: String) -> String { "\(count) \(noun)\(count == 1 ? "" : "s")" }
-
-    /// `3 prompts · 2 commits`
-    static func amount(of chapter: SessionOverview.Chapter) -> String {
-        let commits = chapter.commits.count
-        return ([count(chapter.exchanges.count, "prompt")] + (commits > 0 ? [count(commits, "commit")] : []))
-            .joined(separator: " · ")
-    }
 
     static func text(for waiting: SessionOverview.Waiting) -> String {
         switch waiting {
@@ -120,12 +112,26 @@ enum SessionOverviewWording {
             : dayAndClock.string(from: date)
     }
 
-    /// Clock times for a list that runs back in time, with the day wherever it
-    /// changes.
+    /// `at 14:51`, `on 12/23 at 14:51`
+    static func timePhrase(_ date: Date, relativeTo now: Date = Date()) -> String {
+        let time = "at \(clock.string(from: date))"
+        return Calendar.current.isDate(date, inSameDayAs: now) ? time : "on \(day.string(from: date)) \(time)"
+    }
+
+    struct TimeStamp: Equatable {
+        /// Only where it changes.
+        let day: String?
+        let clock: String
+    }
+
+    /// For a list that runs back in time.
     /// - Parameter shown: a date of the day that the list stands under.
-    static func times(newestFirst dates: [Date], under shown: Date) -> [String] {
+    static func times(newestFirst dates: [Date], under shown: Date) -> [TimeStamp] {
         zip(dates, [shown] + dates).map { date, above in
-            (Calendar.current.isDate(date, inSameDayAs: above) ? clock : dayAndClock).string(from: date)
+            TimeStamp(
+                day: Calendar.current.isDate(date, inSameDayAs: above) ? nil : day.string(from: date),
+                clock: clock.string(from: date)
+            )
         }
     }
 
@@ -147,7 +153,13 @@ enum SessionOverviewWording {
 
     // MARK: - Colors
 
-    private static func adaptive(dark: Int, light: Int) -> NSColor {
+    /// What the user said, wherever it stands among other lines.
+    static let askColor = adaptive(dark: 0x8CC2FF, light: 0x0B57B7)
+    static let askBandColor = adaptive(dark: 0x4C96FF, light: 0x1F74E8, darkAlpha: 0.17, lightAlpha: 0.11)
+
+    private static func adaptive(
+        dark: Int, light: Int, darkAlpha: CGFloat = 1, lightAlpha: CGFloat = 1
+    ) -> NSColor {
         NSColor(name: nil) { appearance in
             let isDark = appearance.bestMatch(from: [.darkAqua, .aqua]) == .darkAqua
             let rgb = isDark ? dark : light
@@ -155,7 +167,7 @@ enum SessionOverviewWording {
                 srgbRed: CGFloat((rgb >> 16) & 0xFF) / 255,
                 green: CGFloat((rgb >> 8) & 0xFF) / 255,
                 blue: CGFloat(rgb & 0xFF) / 255,
-                alpha: 1
+                alpha: isDark ? darkAlpha : lightAlpha
             )
         }
     }

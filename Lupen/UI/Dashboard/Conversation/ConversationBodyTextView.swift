@@ -129,6 +129,12 @@ final class ConversationBodyTextView: NSTextView, NSTextViewDelegate {
         }
     }
 
+    /// A floating panel is used from behind other apps, so a link has to open
+    /// with the first click.
+    override func acceptsFirstMouse(for event: NSEvent?) -> Bool {
+        (window as? NSPanel)?.becomesKeyOnlyIfNeeded == true || super.acceptsFirstMouse(for: event)
+    }
+
     func textView(_ view: NSTextView, clickedOnLink link: Any, at charIndex: Int) -> Bool {
         let url: URL?
         if let fileURL = link as? URL {

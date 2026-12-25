@@ -34,10 +34,11 @@ struct Commit: Equatable, Sendable {
 
 /// A prompt, answer or interruption in a session, tools left out.
 struct DialogueStep: Equatable, Sendable {
+    var id = ""
     let turnId: String
     let kind: StepKind
     let timestamp: Date
-    let text: String
+    var text: String
 }
 
 /// What a session is doing, as far as a live source can tell.
@@ -57,19 +58,37 @@ enum SessionActivity: Equatable, Sendable {
 /// Built only from what the conversation already contains. No model is called.
 struct SessionOverview: Equatable, Sendable {
 
-    struct Exchange: Equatable, Sendable {
+    struct Exchange: Equatable, Sendable, Identifiable {
         let turnId: String
         let askedAt: Date
         let ask: String
         /// The question it answers, when it says too little without it.
         let repliesTo: String?
-        /// First sentence of the last answer before the next ask.
-        let outcome: String?
-        /// Differs from `turnId` when compaction or a notification split the
-        /// work into several turns.
-        let answerTurnId: String?
+        /// The last one before the next ask or, while it is worked on, what
+        /// was said last.
+        let answer: Answer?
         /// Made between the ask and the end of its answer.
         var commits: [Commit] = []
+
+        /// Asks sent one after another share a turn.
+        var id: String { "\(turnId) \(askedAt.timeIntervalSinceReferenceDate)" }
+    }
+
+    /// Its beginning, and where to find the rest: a long session has megabytes
+    /// of answers.
+    struct Answer: Equatable, Sendable {
+        /// Its first sentences. Empty when it is only a table or code.
+        let opening: String
+        let hasMore: Bool
+        let stepId: String
+        let givenAt: Date
+
+        fileprivate init(_ step: DialogueStep) {
+            opening = OverviewText.opening(of: step.text) ?? ""
+            hasMore = OverviewText.visibleLength(of: step.text) > opening.count
+            stepId = step.id
+            givenAt = step.timestamp
+        }
     }
 
     /// Everything done about one piece of work before the next.
@@ -77,6 +96,9 @@ struct SessionOverview: Equatable, Sendable {
         /// What the work is about, in the words of its last recap or, without
         /// one, of the ask.
         let subject: String
+        /// Whether that is its only ask, so that both next to each other say
+        /// the same twice.
+        let isNamedByOnlyAsk: Bool
         /// How far it had got by the last recap.
         let status: String?
         /// Oldest first. Never empty.
@@ -95,9 +117,7 @@ struct SessionOverview: Equatable, Sendable {
 
     enum Now: Equatable, Sendable {
         case recap(RecapParts)
-        /// How the last answer begins. Empty when it has nothing to read as
-        /// a sentence.
-        case reply(String)
+        case answered
         case stopped(StopReason)
         case working
     }
@@ -124,8 +144,6 @@ struct SessionOverview: Equatable, Sendable {
     /// Where the current work stood before the last ask. nil while a recap
     /// covers all of it.
     let statusBefore: String?
-    /// What it said last while it works on the ask.
-    let progress: String?
 
     var subject: String { chapters.last?.subject ?? lastAsk.ask }
     var exchangeCount: Int { chapters.reduce(0) { $0 + $1.exchanges.count } }
@@ -136,6 +154,11 @@ struct SessionOverview: Equatable, Sendable {
         if case .recap = now { chapters.last?.status } else { nil }
     }
 
+    /// The newest one that has its final answer. nil before the first.
+    var lastAnswered: Exchange? {
+        chapters.reversed().lazy.flatMap { $0.exchanges.reversed() }
+            .first { $0.answer != nil && (now != .working || $0 != lastAsk) }
+    }
 }
 
 // MARK: - Building
@@ -163,7 +186,10 @@ extension SessionOverview {
         let last = drafts[drafts.count - 1]
         let isWorking = Self.isWorking(last, activity: activity, currentDate: currentDate)
         var exchanges = drafts.indices.map { index in
-            exchange(from: drafts[index], after: index > 0 ? drafts[index - 1] : nil)
+            exchange(
+                from: drafts[index], after: index > 0 ? drafts[index - 1] : nil,
+                isWorking: isWorking && index == drafts.count - 1
+            )
         }
         for commit in commits {
             guard let index = drafts.lastIndex(where: { $0.askedAt <= commit.date }) else { continue }
@@ -198,8 +224,7 @@ extension SessionOverview {
             waiting: waiting,
             stopReason: stopReason,
             chapters: chapters,
-            statusBefore: statusBefore(now: now, chapters: chapters, drafts: drafts),
-            progress: isWorking ? last.lastSaid.flatMap { OverviewText.firstSentence(of: $0.text) } : nil
+            statusBefore: statusBefore(now: now, chapters: chapters, drafts: drafts)
         )
     }
 
@@ -292,7 +317,10 @@ extension SessionOverview {
                 draft.close(at: step.timestamp, reason: .message(step.text))
             } else {
                 draft.close(at: step.timestamp, reason: nil)
-                if !step.text.isEmpty, step.text != "No response requested." { draft.answer = step }
+                if !step.text.isEmpty, step.text != "No response requested." {
+                    draft.answer = step
+                    draft.answer?.text = OverviewText.answer(from: step.text)
+                }
             }
         }
     }
@@ -312,8 +340,7 @@ extension SessionOverview {
         }
     }
 
-    private static func exchange(from draft: Draft, after previous: Draft?) -> Exchange {
-        let source = draft.answer ?? draft.lastThought
+    private static func exchange(from draft: Draft, after previous: Draft?, isWorking: Bool) -> Exchange {
         var repliesTo: String?
         if OverviewText.leansOnQuestion(draft.ask), let answer = previous?.answer {
             let isShort = OverviewText.isShortReply(draft.ask)
@@ -325,8 +352,7 @@ extension SessionOverview {
             askedAt: draft.askedAt,
             ask: draft.ask,
             repliesTo: repliesTo,
-            outcome: source.flatMap { OverviewText.firstSentence(of: $0.text) },
-            answerTurnId: source?.turnId
+            answer: (isWorking ? draft.lastSaid : draft.answer ?? draft.lastThought).map(Answer.init)
         )
     }
 
@@ -370,17 +396,13 @@ extension SessionOverview {
         if let recap = draft.recaps.last, recap.createdAt >= draft.lastStepAt {
             return .recap(RecapParts(recap.text))
         }
-        if let stopReason { return .stopped(stopReason) }
-        let text = (draft.answer ?? draft.lastThought)?.text ?? ""
-        return .reply(OverviewText.opening(of: text) ?? "")
+        return stopReason.map(Now.stopped) ?? .answered
     }
 
     /// A recap says more than an answer, but only until the next answer.
     private static func statusBefore(now: Now, chapters: [Chapter], drafts: [Draft]) -> String? {
         if case .recap = now { return nil }
-        guard let current = chapters.last else { return nil }
-        if drafts.suffix(2).contains(where: { !$0.recaps.isEmpty }) { return current.status }
-        return current.exchanges.dropLast().last?.outcome
+        return drafts.suffix(2).contains { !$0.recaps.isEmpty } ? chapters.last?.status : nil
     }
 
     // MARK: Chapters
@@ -415,11 +437,13 @@ extension SessionOverview {
         return ChapterGrouping.groups(of: stretches.map { $0.recap?.subject }).map { group in
             let members = stretches[group.members]
             let last = members.last?.recap
+            let exchanges = members.flatMap(\.exchanges)
             return Chapter(
                 subject: stretches[group.lead].subject,
+                isNamedByOnlyAsk: exchanges.count == 1 && stretches[group.lead].recap == nil,
                 // All that a recap which did not name the work has to say.
                 status: group.lead == group.members.upperBound - 1 ? last?.status : last?.progress,
-                exchanges: members.flatMap(\.exchanges)
+                exchanges: exchanges
             )
         }
     }

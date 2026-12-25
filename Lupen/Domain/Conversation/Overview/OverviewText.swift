@@ -82,6 +82,16 @@ enum OverviewText {
 
     // MARK: - Answers
 
+    /// What an answer says, without the form Codex wraps it in when it runs on
+    /// a schedule.
+    static func answer(from raw: String) -> String {
+        guard raw.hasPrefix("<heartbeat>"), let match = firstMatch(of: heartbeatMessage, in: raw) else { return raw }
+        return replace(heartbeatTags, in: String(raw[match]), with: "").trimmingCharacters(in: .whitespacesAndNewlines)
+    }
+
+    private static let heartbeatMessage = pattern(#"<message>[\s\S]*?</message>"#)
+    private static let heartbeatTags = pattern(#"</?message>"#)
+
     /// Plain sentences of an answer, in order. Tables, code and headings are
     /// dropped: they do not read as a sentence on one line.
     static func sentences(in answer: String) -> [String] {
@@ -110,6 +120,11 @@ enum OverviewText {
     }
 
     private static let openingCharacterLimit = 180
+
+    /// Without the marks that only format it.
+    static func visibleLength(of answer: String) -> Int {
+        answer.trimmingCharacters(in: .whitespacesAndNewlines).count { !"*`_#".contains($0) }
+    }
 
     static func splitSentences(_ line: String) -> [String] {
         var parts: [String] = []

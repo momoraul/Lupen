@@ -74,6 +74,19 @@ actor SessionOverviewLoader {
         }
     }
 
+    /// All of an answer, as it was written.
+    func text(
+        of answer: SessionOverview.Answer, sessionId: String, source: SQLiteConversationSource
+    ) -> String? {
+        do {
+            return try source.store.stepText(sessionId: sessionId, stepId: answer.stepId)
+                .map(OverviewText.answer)
+        } catch {
+            LoggerService.shared.logFromAnyThread(.warning, "answer read failed: \(error)", context: "Store")
+            return nil
+        }
+    }
+
     private func commits(in folders: Set<String>) -> [Commit] {
         // Two folders of one repository share its log.
         Set(folders.compactMap(CommitLog.file)).flatMap { file -> [Commit] in

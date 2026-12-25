@@ -227,7 +227,7 @@ struct FloatingSessionCard: View {
                         .padding([.horizontal, .top], 3)
                         .measured { heights[.title] = $0 }
                         ScrollView {
-                            FloatingSessionContext(entry: entry, onOpenInLupen: onOpenInLupen)
+                            FloatingSessionContext(model: model, entry: entry, onOpenInLupen: onOpenInLupen)
                                 .padding(.horizontal, 12)
                                 .padding(.top, 2)
                                 .padding(.bottom, 8)

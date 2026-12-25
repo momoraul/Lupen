@@ -121,6 +121,11 @@ final class FloatingSessionsModel {
         updateHold()
     }
 
+    /// All of an answer, as it was written.
+    func text(of answer: SessionOverview.Answer, in entry: OpenSessionBoard.Entry) async -> String? {
+        await board.text(of: answer, in: entry)
+    }
+
     // MARK: - Order
 
     var order: FloatingSessionsPrefs.Order {

@@ -235,7 +235,7 @@ extension ProviderStore: ConversationRepository {
             try Row.fetchAll(
                 db,
                 sql: """
-                    SELECT s.turn_id, s.kind, s.timestamp, s.text
+                    SELECT s.uuid, s.turn_id, s.kind, s.timestamp, s.text
                     FROM steps s
                     JOIN turns t ON t.session_id = s.session_id AND t.id = s.turn_id
                     WHERE s.session_id = ?
@@ -249,12 +249,21 @@ extension ProviderStore: ConversationRepository {
             ).compactMap { row in
                 guard let kind = StepKind(rawValue: row["kind"]) else { return nil }
                 return DialogueStep(
+                    id: row["uuid"],
                     turnId: row["turn_id"],
                     kind: kind,
                     timestamp: row["timestamp"],
                     text: row["text"] ?? ""
                 )
             }
+        }
+    }
+
+    func stepText(sessionId: String, stepId: String) throws -> String? {
+        try database.pool.read { db in
+            try String.fetchOne(
+                db, sql: "SELECT text FROM steps WHERE session_id = ? AND uuid = ?", arguments: [sessionId, stepId]
+            )
         }
     }
 

@@ -27,7 +27,7 @@ extension FloatingSessionsPrefs.Pane {
         case .list(.status): 186
         case .list(.line): 336
         case .list(.detail): 408
-        case .card: 348
+        case .card: 440
         }
     }
 
@@ -35,7 +35,7 @@ extension FloatingSessionsPrefs.Pane {
         switch self {
         case .list(.status), .list(.line): 620
         case .list(.detail): 640
-        case .card: 420
+        case .card: 540
         }
     }
 }
