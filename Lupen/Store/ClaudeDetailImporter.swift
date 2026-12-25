@@ -358,6 +358,7 @@ struct ClaudeDetailImporter: Sendable {
         )
         parse.lineCount = firstLine
         let slugDecoder = JSONDecoder()
+        var agentCalls: Set<String> = []
 
         JSONLLineReader.streamLineRecords(from: file.url, offset: UInt64(offset)) { read in
             let record = JSONLLineReader.LineRecord(
@@ -377,8 +378,13 @@ struct ClaudeDetailImporter: Sendable {
                let lpu = (try? slugDecoder.decode(LogicalParentProbe.self, from: record.data))?.logicalParentUuid {
                 parse.logicalParentUuid = lpu
             }
-            if !file.isSubagent, Self.mightCarryAgentLinkage(record.data) {
-                parse.linkerCandidateLines.append(record.data)
+            if !file.isSubagent {
+                if Self.mightCallAgent(record.data) {
+                    agentCalls.formUnion(SubAgentLinker.callIds(in: record.data))
+                    parse.linkerCandidateLines.append(record.data)
+                } else if !agentCalls.isEmpty, Self.hasResult(of: agentCalls, in: record.data) {
+                    parse.linkerCandidateLines.append(record.data)
+                }
             }
 
             let (outcome, header, extraRejections) =
@@ -441,21 +447,33 @@ struct ClaudeDetailImporter: Sendable {
 
     private static let slugKeyPattern = Data("\"slug\"".utf8)
     private static let logicalParentKeyPattern = Data("\"logicalParentUuid\"".utf8)
-    private static let toolResultPattern = Data("\"tool_result\"".utf8)
+    private static let resultIdKeyPattern = Data("\"tool_use_id\"".utf8)
     private static let toolUsePattern = Data("\"tool_use\"".utf8)
     private static let agentNamePattern = Data("\"Agent\"".utf8)
     private static let workflowNamePattern = Data("\"Workflow\"".utf8)
 
-    /// Cheap byte prefilter so the whole file never has to be buffered
+    /// Cheap byte prefilters so the whole file never has to be buffered
     /// for `SubAgentLinker` (memory-audit P1). Superset is fine — the
     /// linker fully decodes whatever it is given; pairing is by
     /// tool_use_id, not adjacency, so dropping unrelated lines between
     /// candidates is safe.
-    private static func mightCarryAgentLinkage(_ line: Data) -> Bool {
-        if line.range(of: toolResultPattern) != nil { return true }
+    private static func mightCallAgent(_ line: Data) -> Bool {
         guard line.range(of: toolUsePattern) != nil else { return false }
         return line.range(of: agentNamePattern) != nil
             || line.range(of: workflowNamePattern) != nil
+    }
+
+    /// Results of other tools are most of a transcript.
+    static func hasResult(of calls: Set<String>, in line: Data) -> Bool {
+        var rest = line[...]
+        while let key = rest.range(of: resultIdKeyPattern) {
+            rest = rest[key.upperBound...]
+            // Written in another way than Claude Code does: leave it to the linker.
+            guard rest.starts(with: [UInt8(ascii: ":"), UInt8(ascii: "\"")]) else { return true }
+            let id = rest.dropFirst(2).prefix { $0 != UInt8(ascii: "\"") }
+            if id.contains(UInt8(ascii: "\\")) || calls.contains(String(decoding: id, as: UTF8.self)) { return true }
+        }
+        return false
     }
 
     private static func diagnosticRow(
