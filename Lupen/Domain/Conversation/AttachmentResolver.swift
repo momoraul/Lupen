@@ -158,6 +158,9 @@ enum AttachmentResolver {
         // TaskUpdate / TaskOutput / TaskList carry task_id + status fields.
         // None embed paths.
         "TaskCreate", "TaskUpdate", "TaskOutput", "TaskList",
+        "TaskGet", "TaskStop",
+        // Takes no input worth reading: who else is running.
+        "ListAgents",
         // Skill invocation — `{"skill": "name", "args": "string"}`.
         "Skill",
         // Interactive question prompt — `{"questions": [{header, options}…]}`.
@@ -179,6 +182,11 @@ enum AttachmentResolver {
     /// running the heuristic extractor so path-bearing payloads are not lost.
     private static let knownHeuristicSilentTools: Set<String> = [
         "StructuredOutput",
+        // Messages and reports: free text that may or may not name a file.
+        "SendMessage", "SubagentHandback", "PushNotification",
+        "SendFeedback", "ReportFindings",
+        // `file_path` on a publish, nothing on a list; relative paths allowed.
+        "Artifact", "SendUserFile",
     ]
 
     /// Tools we know how to extract structured paths / URLs from. The
