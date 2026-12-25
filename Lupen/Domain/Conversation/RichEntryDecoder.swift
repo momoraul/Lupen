@@ -266,7 +266,27 @@ enum RichEntryDecoder {
         // sessionId + version BEFORE "type", pushing the marker past
         // the 200-byte prefix window — full-decode silent drop is the
         // backstop.
-        "progress"
+        "progress",
+        // What was sent to the API. Repeats the conversation; the importer
+        // skips these before it gets here (`EntryFilter.isRequestLog`).
+        "api-request",
+        "api-request-blob",
+        "api-request-shape",
+        // A tool call as it starts. The assistant line has the same call.
+        "call-started",
+        // Like `file-history-snapshot`, for one file.
+        "file-history-delta",
+        // Running totals of the session (durations, lines, cost). No usage
+        // per request, which is what our cost comes from.
+        "cost-state",
+        // Lists of tool names, published pages and related sessions.
+        "tools-used",
+        "frame-link",
+        "artifact-autoreact-ledger",
+        "artifact-comment-monitor",
+        "data-flow-records",
+        "data-flow-incomplete",
+        "derived-from"
     ]
 
     static func decodeDetailed(_ data: Data) -> DecodeOutcome {
