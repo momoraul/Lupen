@@ -251,7 +251,8 @@ extension SessionOverview {
 
         var drafts: [Draft] = []
         for step in ordered {
-            if step.kind == .prompt, let ask = OverviewText.humanAsk(from: step.text) {
+            if step.kind == .prompt, let ask = OverviewText.humanAsk(from: step.text),
+               !isCommandBody(step, after: drafts.last) {
                 let draft = Draft(
                     turnId: step.turnId, askedAt: step.timestamp, ask: ask, lastStepAt: step.timestamp
                 )
@@ -269,6 +270,12 @@ extension SessionOverview {
             apply(step, to: &drafts[drafts.count - 1])
         }
         return drafts
+    }
+
+    /// What a slash command stands for, written down with the command itself.
+    private static func isCommandBody(_ step: DialogueStep, after previous: Draft?) -> Bool {
+        guard let previous, previous.ask.hasPrefix("/") else { return false }
+        return previous.turnId == step.turnId && previous.askedAt == step.timestamp
     }
 
     private static func apply(_ step: DialogueStep, to draft: inout Draft) {

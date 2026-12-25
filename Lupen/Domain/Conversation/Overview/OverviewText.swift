@@ -181,7 +181,7 @@ enum OverviewText {
     )
     private static let codexRequestHeading = pattern(#"(?m)^## My request(?: for Codex)?:[ \t]*$"#)
     private static let machinePrompt = pattern(
-        #"^(?:<(?:task-notification|agent-message|teammate-message|system-reminder|artifact-content|command-|local-command|bash-|user-prompt|environment_context|user_instructions|recommended_plugins|skill|subagent|turn_aborted|external_codex_apps|INSTRUCTIONS|scheduled-task|create-pr-command)|\[(?:SYSTEM|Request interrupted|Image: original|Earlier usage|Usage limit reached)|\(Re-invocation of /|Skill /\S+ (?:was loaded earlier|is already loaded)|Continue from where you left off\.|Your claude\.ai usage limit has reset|Stop hook feedback:|A session-scoped Stop hook|Caveat:|Another Claude session|Base directory for this skill:|The following is the Codex agent history|# AGENTS\.md instructions)"#
+        #"^(?:<(?:task-notification|agent-message|teammate-message|system-reminder|artifact-content|command-|local-command|bash-|user-prompt|environment_context|user_instructions|recommended_plugins|skill|subagent|turn_aborted|external_codex_apps|INSTRUCTIONS|scheduled-task|create-pr-command)|\[(?:SYSTEM|Request interrupted|Image: original|Earlier usage|Usage limit reached|Your previous response had no visible output)|\(Re-invocation of /|Skill /\S+ (?:was loaded earlier|is already loaded)|Continue from where you left off\.|Your claude\.ai usage limit has reset|작업 중에 사용량 한도에 도달했지만 지금은|The coordinator sent a message while you were working|Stop hook feedback:|A session-scoped Stop hook|Caveat:|Another Claude session|Base directory for this skill:|The following is the Codex agent history|# AGENTS\.md instructions)"#
     )
     private static let pastedContent = pattern(#"<pasted_content[^>]*>[\s\S]*?(?:</pasted_content[^>]*>|$)"#)
     private static let imageMark = pattern(#"(?:\[Image[^\]]*\]|🖼\x{FE0F}?)\s*"#)
@@ -199,7 +199,7 @@ enum OverviewText {
     )
     private static let headingLine = pattern(#"^\s{0,3}(?:#{1,6}\s+\S|\*\*[^*]*[^*.?!]\*\*:?\s*$)"#)
     private static let linePrefix = pattern(#"^\s*(?:#{1,6}\s+|>\s*|[-*•]\s+|\d{1,2}[.)]\s+)+"#)
-    private static let markdownLink = pattern(#"\[([^\]]+)\]\([^)\s]+\)"#)
+    private static let markdownLink = pattern(#"\[([^\]]+)\]\(\s*(?:<[^>\n]+>|[^)\s]+|[/~][^)\n]*)\)"#)
     private static let numberedURL = pattern(#"https?://\S+/(?:pull|runs|issues)/(\d+)(?:[^\s)가-힣]*[^\s)가-힣.,;:])?"#)
     private static let longURL = pattern(#"https?://([\w.-]+)/[^\s)\]"'”’가-힣]{15,}[^\s)\]"'”’가-힣.,;:]"#)
     /// Two folders or more. A path without a file extension may be a branch.
