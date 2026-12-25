@@ -65,7 +65,8 @@ enum JSONLLineReader {
         var lineOrdinal = 0
 
         while true {
-            let chunk = handle.readData(ofLength: Self.chunkSize)
+            // Without the pool, all chunks stay until the whole file is read.
+            let chunk = autoreleasepool { handle.readData(ofLength: Self.chunkSize) }
             if chunk.isEmpty { break }
 
             var start = chunk.startIndex
