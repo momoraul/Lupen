@@ -236,10 +236,6 @@ struct OpenSessionReader: Sendable {
 
 /// Calls back with a fresh listing whenever a status file changes, a listed
 /// process exits, or a session's folder switches branches.
-///
-/// Watches the files themselves, not the folder through FSEvents: those events
-/// were measured arriving 5–9 seconds late on a busy Mac, and a state that old
-/// is wrong.
 final class OpenSessionWatcher: @unchecked Sendable {
     /// Long enough for a truncate-then-write to finish.
     private static let settleTime: DispatchTimeInterval = .milliseconds(50)
@@ -248,7 +244,7 @@ final class OpenSessionWatcher: @unchecked Sendable {
     private let queue = DispatchQueue(label: "com.momoraul.lupen.opensessions", qos: .utility)
 
     // Touched on `queue` only.
-    private var fileSources: [String: any DispatchSourceFileSystemObject] = [:]
+    private lazy var files = FileFollower(queue: queue) { [weak self] in self?.schedulePublish() }
     private var exitSources: [Int32: any DispatchSourceProcess] = [:]
     private var readsBranches = false
     /// The `HEAD` files of the listed sessions, while branches are read.
@@ -262,7 +258,8 @@ final class OpenSessionWatcher: @unchecked Sendable {
     }
 
     deinit {
-        tearDown()
+        // Not `tearDown`: it would make `files`, which refers back to this.
+        exitSources.values.forEach { $0.cancel() }
     }
 
     /// Delivers the current listing first. Called on a background queue.
@@ -311,16 +308,14 @@ final class OpenSessionWatcher: @unchecked Sendable {
 
     private func followFiles() {
         var paths: Set<String>
-        if let files = try? reader.statusFiles() {
-            paths = Set(files.map(\.url.path))
+        if let statusFiles = try? reader.statusFiles() {
+            paths = Set(statusFiles.map(\.url.path))
             paths.insert(reader.directory.path)
         } else {
             // Until the folder exists, its creation is what to wait for.
             paths = [reader.directory.deletingLastPathComponent().path]
         }
-        paths.formUnion(headPaths)
-        for path in fileSources.keys where !paths.contains(path) { unfollow(path) }
-        for path in paths where fileSources[path] == nil { follow(path) }
+        files.follow(paths.union(headPaths))
     }
 
     private func addBranches(to listing: OpenSessionListing) -> OpenSessionListing {
@@ -333,26 +328,6 @@ final class OpenSessionWatcher: @unchecked Sendable {
         followFiles()
         for index in sessions.indices { sessions[index].branch = heads[index].flatMap(GitHead.branch) }
         return .sessions(sessions)
-    }
-
-    private func follow(_ path: String) {
-        let descriptor = open(path, O_EVTONLY)
-        guard descriptor >= 0 else { return }
-        let source = DispatchSource.makeFileSystemObjectSource(
-            fileDescriptor: descriptor, eventMask: [.write, .extend, .delete, .rename], queue: queue
-        )
-        source.setEventHandler { [weak self, weak source] in
-            // The path now names another file; the next publish follows that one.
-            if let source, !source.data.isDisjoint(with: [.delete, .rename]) { self?.unfollow(path) }
-            self?.schedulePublish()
-        }
-        source.setCancelHandler { close(descriptor) }
-        source.activate()
-        fileSources[path] = source
-    }
-
-    private func unfollow(_ path: String) {
-        fileSources.removeValue(forKey: path)?.cancel()
     }
 
     // MARK: Processes
@@ -374,8 +349,7 @@ final class OpenSessionWatcher: @unchecked Sendable {
     }
 
     private func tearDown() {
-        fileSources.values.forEach { $0.cancel() }
-        fileSources = [:]
+        files.stop()
         exitSources.values.forEach { $0.cancel() }
         exitSources = [:]
         headPaths = []
