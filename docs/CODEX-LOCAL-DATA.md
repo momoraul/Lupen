@@ -102,8 +102,9 @@ Supported line-shape allowlist:
 | `turn_context` | Top-level turn context |
 | `turn_aborted` | Top-level terminator |
 | `task_complete` | Top-level terminator |
-| `response_item` | `message`, `reasoning`, `function_call`, `custom_tool_call`, `function_call_output`, `custom_tool_call_output` |
-| `event_msg` | `turn_context`, `user_message`, `agent_message`, `agent_reasoning`, `token_count`, `patch_apply_begin`, `patch_apply_end`, `turn_aborted`, `task_complete` |
+| `token_usage_record`, `world_state`, `inter_agent_communication_metadata` | Known, not read |
+| `response_item` | `message`, `reasoning`, `function_call`, `custom_tool_call`, `function_call_output`, `custom_tool_call_output`; known, not read: `compaction`, `additional_tools`, `configuration_update`, `agent_message` |
+| `event_msg` | `turn_context`, `user_message`, `agent_message`, `agent_reasoning`, `token_count`, `patch_apply_begin`, `patch_apply_end`, `turn_aborted`, `task_complete`; known, not read: `item_completed`, `raw_response_completed`, `thread_settings_applied` |
 
 Any decoded line outside that allowlist emits `codexUnknownLineType` with an
 `entry.type/payload.type` label. Lupen keeps the raw line available for the Raw

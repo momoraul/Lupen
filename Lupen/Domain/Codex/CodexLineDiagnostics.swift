@@ -59,6 +59,10 @@ enum CodexLineDiagnostics {
         }
     }
 
+    /// Known is not the same as read: Codex also logs what other lines already
+    /// say (`token_usage_record` beside `token_count`, `item_completed` beside
+    /// the item) and settings that nothing here shows. One warning a line for
+    /// those buried the warning that a shape really is new.
     private static func unknownLineTypeRejection(for entry: CodexEntry) -> DecodeRejection? {
         let entryType = entry.type ?? "<missing>"
         let payloadType = entry.payload?.type ?? "<missing>"
@@ -69,7 +73,10 @@ enum CodexLineDiagnostics {
              "turn_aborted",
              "task_started",
              "task_complete",
-             "compacted":
+             "compacted",
+             "token_usage_record",
+             "world_state",
+             "inter_agent_communication_metadata":
             return nil
         case "response_item":
             switch payloadType {
@@ -82,7 +89,11 @@ enum CodexLineDiagnostics {
                  "tool_search_call",
                  "tool_search_output",
                  "web_search_call",
-                 "image_generation_call":
+                 "image_generation_call",
+                 "compaction",
+                 "additional_tools",
+                 "configuration_update",
+                 "agent_message":
                 return nil
             default:
                 return .codexUnknownLineType("\(entryType)/\(payloadType)")
@@ -103,7 +114,10 @@ enum CodexLineDiagnostics {
                  "web_search_end",
                  "image_generation_end",
                  "context_compacted",
-                 "thread_rolled_back":
+                 "thread_rolled_back",
+                 "item_completed",
+                 "raw_response_completed",
+                 "thread_settings_applied":
                 return nil
             default:
                 return .codexUnknownLineType("\(entryType)/\(payloadType)")
