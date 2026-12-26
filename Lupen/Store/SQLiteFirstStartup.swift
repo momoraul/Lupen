@@ -29,23 +29,25 @@ enum SessionShellProjection {
             cursor = page.nextCursor
         } while cursor != nil
 
-        return rows.map { row in
-            Session(
-                id: row.id,
-                provider: provider,
-                rawSessionId: row.rawId,
-                requests: [],
-                projectPath: row.projectPath,
-                isVisibleInSessionList: row.visible,
-                cachedTitle: row.cachedTitle,
-                customTitle: row.customTitle,
-                shellStartTime: row.startTime,
-                shellEndTime: row.endTime,
-                shellSlug: row.slug,
-                shellGitBranch: row.lastGitBranch,
-                shellFirstPrompt: row.firstPrompt
-            )
-        }
+        return rows.map { session($0, provider: provider) }
+    }
+
+    static func session(_ row: StoreSessionRow, provider: ProviderKind) -> Session {
+        Session(
+            id: row.id,
+            provider: provider,
+            rawSessionId: row.rawId,
+            requests: [],
+            projectPath: row.projectPath,
+            isVisibleInSessionList: row.visible,
+            cachedTitle: row.cachedTitle,
+            customTitle: row.customTitle,
+            shellStartTime: row.startTime,
+            shellEndTime: row.endTime,
+            shellSlug: row.slug,
+            shellGitBranch: row.lastGitBranch,
+            shellFirstPrompt: row.firstPrompt
+        )
     }
 }
 
@@ -324,28 +326,37 @@ final class SQLiteFirstStartup: @unchecked Sendable {
         appStore.launchProgress = progress
     }
 
-    /// Routes the conversation outline to this driver's index
-    /// (plan 4.1). Called on activation and at `start()` — the
-    /// projection-active driver owns the store's conversation reads.
-    @MainActor
-    private func installConversationSource() {
-        appStore?.sqliteConversationSource = SQLiteConversationSource(
+    var conversationSource: SQLiteConversationSource {
+        SQLiteConversationSource(
             store: coordinator.store,
             provider: provider,
             sourceId: sourceId,
             indexedRoot: source.root
         )
-        appStore?.prioritizeSessionImport = { [weak self] rawSessionId in
-            self?.prioritizeSelectedSession(rawSessionId)
-        }
-        let coordinator = coordinator
-        appStore?.importDelayedChanges = { rawSessionId in
+    }
+
+    /// Ends the rest of a session, or of all of them.
+    var importDelayedChanges: (String?) -> Void {
+        { [coordinator] rawSessionId in
             if let rawSessionId {
                 coordinator.endRest(sessionRawId: rawSessionId)
             } else {
                 coordinator.endAllRests()
             }
         }
+    }
+
+    /// Routes the conversation outline to this driver's index
+    /// (plan 4.1). Called on activation and at `start()` — the
+    /// projection-active driver owns the store's conversation reads.
+    @MainActor
+    private func installConversationSource() {
+        appStore?.sqliteConversationSource = conversationSource
+        appStore?.prioritizeSessionImport = { [weak self] rawSessionId in
+            self?.prioritizeSelectedSession(rawSessionId)
+        }
+        appStore?.importDelayedChanges = importDelayedChanges
+        let coordinator = coordinator
         appStore?.sessionsAwaitingImport = { try coordinator.sessionsAwaitingImport() }
     }
 

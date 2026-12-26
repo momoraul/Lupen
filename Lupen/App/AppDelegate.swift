@@ -385,6 +385,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation {
         }
 
         if let openSessionBoard, smokeTest == nil {
+            openSessionBoard.openIndex = { [weak self] in self?.openClaudeCodeIndex() }
             let floating = FloatingSessionsController(
                 board: openSessionBoard,
                 settings: settings,
@@ -558,6 +559,29 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation {
                 context: "App"
             )
             store.isLoading = false
+        }
+    }
+
+    /// The open sessions are Claude Code's, whichever source is on screen. Its
+    /// index then goes on in the background, as after a switch away from it.
+    private func openClaudeCodeIndex() -> OpenSessionBoard.Index? {
+        let activation = BuiltinSourceActivationPlan(
+            provider: .claudeCode, resolvedRoot: FileDiscovery().projectsDirectory
+        )
+        let sourceId = activation.sessionSource.id
+        // While it is the one on screen, the projection swap opens it.
+        guard let store, store.activeSource.id != sourceId,
+              settings.resolvedSources.source(id: sourceId)?.enabled == true else { return nil }
+        if sqliteFirstStartups[sourceId] == nil {
+            let startup = try? SQLiteFirstStartup(
+                source: activation.indexSource, appStore: store, sourceId: sourceId
+            )
+            startup?.deactivateProjection()
+            startup?.start()
+            sqliteFirstStartups[sourceId] = startup
+        }
+        return sqliteFirstStartups[sourceId].map {
+            OpenSessionBoard.Index(source: $0.conversationSource, importDelayedChanges: $0.importDelayedChanges)
         }
     }
 
