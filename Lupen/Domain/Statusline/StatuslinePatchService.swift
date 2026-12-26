@@ -119,6 +119,8 @@ struct StatuslinePatchService: Sendable {
         var patched = existing
 
         var statusLine = (patched["statusLine"] as? [String: Any]) ?? [:]
+        // Claude Code calls the whole file invalid without the type.
+        statusLine["type"] = "command"
         statusLine["command"] = wrapperScriptURL.path
         patched["statusLine"] = statusLine
 
