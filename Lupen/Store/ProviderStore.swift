@@ -2128,9 +2128,27 @@ extension ProviderStore: ImportWriting {
             while index < paths.count {
                 let chunk = Array(paths[index..<min(index + chunkSize, paths.count)])
                 let placeholders = Array(repeating: "?", count: chunk.count).joined(separator: ",")
+                let arguments = StatementArguments(chunk.map { $0 as DatabaseValueConvertible? })
+                // A request in several files is a row of the one imported
+                // last, and goes with it. The others have to be read again,
+                // as a whole.
+                try db.execute(
+                    sql: """
+                        UPDATE source_files SET parse_state = 'metadata', line_count = NULL, imported_at = NULL
+                        WHERE id IN (
+                            SELECT other.source_file_id
+                            FROM source_files gone
+                            JOIN requests r ON r.source_file_id = gone.id
+                            JOIN request_membership other
+                              ON other.request_id = r.id AND other.source_file_id != gone.id
+                            WHERE gone.path IN (\(placeholders))
+                        )
+                        """,
+                    arguments: arguments
+                )
                 try db.execute(
                     sql: "DELETE FROM source_files WHERE path IN (\(placeholders))",
-                    arguments: StatementArguments(chunk.map { $0 as DatabaseValueConvertible? })
+                    arguments: arguments
                 )
                 index += chunkSize
             }

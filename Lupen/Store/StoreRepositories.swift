@@ -157,7 +157,8 @@ protocol ImportWriting: Sendable {
     func allSourceFiles() throws -> [StoreSourceFile]
 
     /// Deletes source rows by path, cascading every row they own.
-    /// Called for sources whose file vanished from disk.
+    /// Called for sources whose file vanished from disk. Files that share
+    /// requests with them become due for a full import.
     func deleteSources(paths: [String]) throws
 
     /// Upserts session shells written by detail imports. Detail columns

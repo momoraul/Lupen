@@ -291,6 +291,8 @@ final class ManageStore {
             if !indexPaths.isEmpty {
                 try? store.deleteSources(paths: indexPaths)
                 _ = try? store.pruneSessionsWithoutSources()
+                // Another session may have to be read again.
+                requestRescan(source)
             }
         }
         selectedIDs = []
