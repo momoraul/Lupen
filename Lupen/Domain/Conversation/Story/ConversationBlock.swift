@@ -41,10 +41,16 @@ protocol ConversationBlock: Sendable {
     var isHighlighted: Bool { get }
     /// Text shown as a plain fallback when no dedicated renderer is registered.
     var plainTextFallback: String { get }
+    /// Whether a card made for `other` can stand for this block as it is.
+    func isEqual(to other: any ConversationBlock) -> Bool
 }
 
 extension ConversationBlock {
     var plainTextFallback: String { "[\(role)]" }
+}
+
+extension ConversationBlock where Self: Equatable {
+    func isEqual(to other: any ConversationBlock) -> Bool { self == other as? Self }
 }
 
 // MARK: - Concrete block types
