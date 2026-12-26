@@ -434,6 +434,10 @@ final class SQLiteFirstStartup: @unchecked Sendable {
     /// without this guard every idle tick would re-queue it forever.
     /// Main-actor access only.
     private var staleCostRequeueAttempted: Set<String> = []
+    /// Prices come with the app, and what it imports gets the current ones.
+    /// So once a look at all requests finds nothing to do, no later one will.
+    /// Main-actor access only.
+    private var areCostsCurrent = false
 
     /// 6.8: `requests.pricing_version` rows older than the current
     /// `PricingTable.version` get their whole unit re-imported (turn
@@ -472,14 +476,18 @@ final class SQLiteFirstStartup: @unchecked Sendable {
 
     @MainActor
     private func requeueStaleCostSessionsOnce() {
+        guard !areCostsCurrent else { return }
         let store = coordinator.store
         let coordinator = self.coordinator
         DispatchQueue.global(qos: .utility).async { [weak self] in
-            guard let stale = try? store.sessionIdsWithStaleCosts(), !stale.isEmpty else { return }
+            guard let stale = try? store.sessionIdsWithStaleCosts() else { return }
             Task { @MainActor [weak self] in
                 guard let self else { return }
                 let fresh = stale.filter { !self.staleCostRequeueAttempted.contains($0) }
-                guard !fresh.isEmpty else { return }
+                guard !fresh.isEmpty else {
+                    self.areCostsCurrent = true
+                    return
+                }
                 self.staleCostRequeueAttempted.formUnion(fresh)
                 LoggerService.shared.logFromAnyThread(
                     .info,
