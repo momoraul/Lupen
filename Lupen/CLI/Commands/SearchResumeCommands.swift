@@ -127,7 +127,10 @@ struct ResumeCommand: ParsableCommand {
             )
         }
 
-        let cwd = CLIResume.resolveCwd(provider: options.provider, projectPath: row.projectPath)
+        let cwd = CLIResume.resolveCwd(
+            provider: options.provider, projectPath: row.projectPath,
+            sessionId: row.rawId, projectsDirectory: options.resolvedSource.root
+        )
         // Claude needs the original cwd to re-find the session, so a cd-less
         // command wouldn't actually resume. Rather than print a broken
         // command, fail with the bare command so the user can cd themselves.
@@ -153,27 +156,26 @@ struct ResumeCommand: ParsableCommand {
 }
 
 enum CLIResume {
-    /// Best-effort working directory for the resume `cd` (stage-1 decode +
-    /// existence check, mirroring SessionResumer). Returns nil when it can't
-    /// be resolved — the caller decides whether that's fatal.
+    /// Working directory for the resume `cd`, found the way the app finds it.
+    /// Returns nil when it can't be resolved — the caller decides whether
+    /// that's fatal.
     static func resolveCwd(
         provider: ProviderKind,
         projectPath: String?,
-        directoryExists: (String) -> Bool = CLIResume.directoryExists
+        sessionId: String,
+        projectsDirectory: URL,
+        directoryExists: (String) -> Bool = SessionResumer.directoryExists
     ) -> String? {
         guard let encoded = projectPath, !encoded.isEmpty else { return nil }
         switch provider {
         case .codex:
             return directoryExists(encoded) ? encoded : nil
         case .claudeCode:
-            let decoded = ProjectPathDecoder.decodeFullPath(encoded)
-            return directoryExists(decoded) ? decoded : nil
+            return SessionResumer.claudeCwd(
+                encodedProject: encoded, sessionId: sessionId,
+                projectsDirectory: projectsDirectory, directoryExists: directoryExists
+            )
         }
-    }
-
-    static func directoryExists(_ path: String) -> Bool {
-        var isDirectory: ObjCBool = false
-        return FileManager.default.fileExists(atPath: path, isDirectory: &isDirectory) && isDirectory.boolValue
     }
 
     /// Run the resume command inheriting the terminal so the resumed CLI is

@@ -208,31 +208,38 @@ final class SessionResumer {
             // decode; nothing else we can do.
             throw ResumeError.cannotResolveCwd
         }
+        guard let cwd = Self.claudeCwd(
+            encodedProject: encoded, sessionId: session.rawSessionId, projectsDirectory: claudeProjectsDirectory
+        ) else { throw ResumeError.cannotResolveCwd }
+        return cwd
+    }
 
+    /// The same for the app and for `lupen resume`. nil when neither stage
+    /// finds a directory that exists.
+    nonisolated static func claudeCwd(
+        encodedProject encoded: String,
+        sessionId: String,
+        projectsDirectory: URL,
+        directoryExists: (String) -> Bool = SessionResumer.directoryExists
+    ) -> String? {
         // Stage 1: best-effort decoder. Fast, correct for ~every real
         // path we've seen in the wild.
         let decoded = ProjectPathDecoder.decodeFullPath(encoded)
-        if Self.directoryExists(at: decoded) {
-            return decoded
-        }
+        if directoryExists(decoded) { return decoded }
 
         // Stage 2: authoritative JSONL lookup. Claude Code records the
         // original cwd verbatim on basically every message entry, so
         // reading the first one gets the un-mangled truth.
-        let jsonlURL = claudeProjectsDirectory
+        let transcript = projectsDirectory
             .appendingPathComponent(encoded)
-            .appendingPathComponent("\(session.rawSessionId).jsonl")
-        if let jsonlCwd = Self.readFirstCwd(from: jsonlURL),
-           Self.directoryExists(at: jsonlCwd) {
-            return jsonlCwd
-        }
-
-        throw ResumeError.cannotResolveCwd
+            .appendingPathComponent("\(sessionId).jsonl")
+        guard let recorded = readFirstCwd(from: transcript), directoryExists(recorded) else { return nil }
+        return recorded
     }
 
     /// FileManager wrapper that also rejects regular files masquerading
     /// as directories (we only want to `cd` into real folders).
-    private static func directoryExists(at path: String) -> Bool {
+    nonisolated static func directoryExists(at path: String) -> Bool {
         var isDir: ObjCBool = false
         let exists = FileManager.default.fileExists(atPath: path, isDirectory: &isDir)
         return exists && isDir.boolValue
@@ -246,7 +253,7 @@ final class SessionResumer {
     ///
     /// Returns nil on read failure, missing field, or if the budget
     /// elapses without seeing one.
-    private static func readFirstCwd(from url: URL) -> String? {
+    private nonisolated static func readFirstCwd(from url: URL) -> String? {
         guard let data = try? Data(contentsOf: url, options: [.mappedIfSafe]) else {
             return nil
         }
