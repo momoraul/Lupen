@@ -61,7 +61,7 @@ also take `--limit <N>` and `--sort`.
 
 ### Find & resume
 - **`search <text>`** — full-text search across every prompt, grouped by session (with a snippet). `--limit` (default 20).
-- **`resume <session-id>`** — print (or `--run`) the command to reopen a session in its CLI (`claude --resume` / `codex resume`). Pass a full id from `search`/`top --json`.
+- **`resume <session-id>`** — print (or `--run`) the command to reopen a session in its CLI (`claude --resume` / `codex resume`). Pass the id that `search`, `top` or the CLI itself prints.
 
 ### Trust & guards
 - **`verify`** — recompute every session's cost from the raw logs and diff it against the index. **Exits 4 on any drift** — a CI / pre-commit gate. Audits the whole corpus (period flags don't apply).

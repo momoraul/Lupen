@@ -84,6 +84,25 @@ extension ProviderStore: SessionListRepository {
         }
     }
 
+    /// The session with that id, scoped or raw. Without one, the sessions whose
+    /// raw id begins with it.
+    func sessions(matchingId id: String, limit: Int) throws -> [StoreSessionRow] {
+        guard !id.isEmpty else { return [] }
+        return try database.pool.read { db in
+            let whole = try Row.fetchAll(
+                db, sql: "SELECT * FROM sessions WHERE id = ?1 OR raw_id = ?1 LIMIT ?2", arguments: [id, limit]
+            )
+            let rows = whole.isEmpty
+                ? try Row.fetchAll(
+                    db,
+                    sql: "SELECT * FROM sessions WHERE substr(raw_id, 1, length(?1)) = ?1 ORDER BY raw_id LIMIT ?2",
+                    arguments: [id, limit]
+                )
+                : whole
+            return rows.map(Self.sessionRow(from:))
+        }
+    }
+
     /// Id of the session the sidebar lists for a raw id: the session itself,
     /// or the one that carried its conversation on. Nil when not indexed.
     ///

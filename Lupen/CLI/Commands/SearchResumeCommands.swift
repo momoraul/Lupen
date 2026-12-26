@@ -88,7 +88,7 @@ struct CLISearchReport {
         )
         CLIOutput.line(table.render(color: color))
         CLIOutput.line()
-        CLIOutput.line("\(rows.count) session(s) matched. Resume one with: lupen resume <id>  (full ids in --json)")
+        CLIOutput.line("\(rows.count) session(s) matched. Resume one with: lupen resume <session>  (full ids in --json)")
     }
 
     var jsonArray: [[String: Any]] {
@@ -109,11 +109,11 @@ struct ResumeCommand: ParsableCommand {
     static let configuration = CommandConfiguration(
         commandName: "resume",
         abstract: "Print the command to resume a session in its CLI.",
-        discussion: "Pass a full session id (from `lupen search` / `top --json`). --run executes it instead of printing."
+        discussion: "Pass a session id as `lupen search`, `lupen top` or the CLI itself prints it. --run executes it instead of printing."
     )
 
     @OptionGroup var options: CLIGlobalOptions
-    @Argument(help: "Session id to resume.")
+    @Argument(help: "Session id to resume, whole or its beginning.")
     var sessionId: String
     @Flag(name: .customLong("run"), help: "Execute the resume command instead of printing it.")
     var runNow = false
@@ -121,9 +121,16 @@ struct ResumeCommand: ParsableCommand {
     func run() throws {
         // Resume reads the existing index (no refresh needed to look up a known id).
         let engine = try CLIEngine.open(source: options.resolvedSource, refresh: false)
-        guard let row = try engine.store.session(id: sessionId) else {
+        let matches = try engine.store.sessions(matchingId: sessionId, limit: 6)
+        guard let row = matches.first else {
             throw ValidationError(
-                "No session '\(sessionId)' for \(options.provider.cliLabel). Use the full id from `lupen search` or `lupen top --json`."
+                "No session '\(sessionId)' for \(options.provider.cliLabel). Use an id from `lupen search` or `lupen top`."
+            )
+        }
+        guard matches.count == 1 else {
+            let ids = matches.prefix(5).map(\.rawId) + (matches.count > 5 ? ["…"] : [])
+            throw ValidationError(
+                "More than one session begins with '\(sessionId)':\n" + ids.joined(separator: "\n")
             )
         }
 
