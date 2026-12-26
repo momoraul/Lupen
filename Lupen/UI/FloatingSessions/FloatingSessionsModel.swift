@@ -219,6 +219,20 @@ final class FloatingSessionsModel {
         self.showsHidden = showsHidden
     }
 
+    /// Turned off, the line still comes back above the hidden sessions, and in
+    /// a list that would be empty without it.
+    var hasHiddenLine: Bool {
+        !hiddenEntries.isEmpty && (keepsHiddenLine || showsHidden || entries?.isEmpty == true)
+    }
+
+    var keepsHiddenLine: Bool {
+        get { settings.floatingSessions.showsHiddenLine }
+        set {
+            if !newValue { setShowsHidden(false) }
+            settings.floatingSessions.showsHiddenLine = newValue
+        }
+    }
+
     private func rememberHidden() {
         guard let sessions = board.entries?.map(\.session) else { return }
         let hidden = SessionArrangement.updatedHidden(settings.floatingSessions.hidden, for: sessions, now: Date())

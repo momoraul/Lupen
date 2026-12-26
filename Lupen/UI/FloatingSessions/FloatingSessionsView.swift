@@ -110,7 +110,7 @@ struct FloatingSessionsView: View {
                             .accessibilityAction(named: "Move Down") { model.move(entry.id, by: 1) }
                             .id(entry.id)
                         }
-                        if !hidden.isEmpty {
+                        if model.hasHiddenLine {
                             if model.level == .detail, !entries.isEmpty { Divider() }
                             HiddenSessionsLine(model: model, titles: hidden.map { labels[$0.id]?.title ?? $0.title })
                                 .id(Self.hiddenLine)
@@ -440,19 +440,36 @@ private struct FloatingSessionsMenu: View {
                 ))
             }
         }
-        if !model.hiddenEntries.isEmpty {
-            Toggle("Show Hidden Sessions", isOn: Binding(
-                get: { model.showsHidden },
-                set: { showsHidden in
-                    model.setShowsHidden(showsHidden)
-                    if showsHidden { model.isCollapsed = false }
-                }
-            ))
-        }
+        HiddenSessionsMenuItems(model: model)
         if model.settings.floatingSessions.hasCustomSizes {
             Button("Reset Size") { model.settings.floatingSessions.resetSizes() }
         }
         Button("Hide Floating Sessions", action: onHide)
+    }
+}
+
+/// In every menu of the window: without the line, a menu is the only way back
+/// to the hidden sessions.
+private struct HiddenSessionsMenuItems: View {
+    let model: FloatingSessionsModel
+
+    var body: some View {
+        let count = model.hiddenEntries.count
+        if count > 0 {
+            Section {
+                Toggle("Show Hidden Sessions", isOn: Binding(
+                    get: { model.showsHidden },
+                    set: { showsHidden in
+                        model.setShowsHidden(showsHidden)
+                        if showsHidden { model.isCollapsed = false }
+                    }
+                ))
+                Toggle("Show “\(count) hidden” Line", isOn: Binding(
+                    get: { model.keepsHiddenLine },
+                    set: { model.keepsHiddenLine = $0 }
+                ))
+            }
+        }
     }
 }
 
@@ -628,6 +645,7 @@ private struct HiddenSessionsLine: View {
         .focusEffectDisabled()
         .onHover { isHovered = $0 }
         .help(titles.joined(separator: ", "))
+        .contextMenu { HiddenSessionsMenuItems(model: model) }
         .accessibilityHint(model.showsHidden ? "Hides them again" : "Shows them below")
     }
 }
@@ -665,6 +683,7 @@ private struct FloatingSessionRow: View {
                         }
                         Divider()
                         Button(hidingTitle, action: toggleHidden)
+                        HiddenSessionsMenuItems(model: model)
                     }
                     .accessibilityAction(named: hidingTitle, toggleHidden)
             }

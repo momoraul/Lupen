@@ -70,6 +70,8 @@ struct FloatingSessionsPrefs: Codable, Equatable, Sendable {
     var places: [Place] = []
     /// Sessions the user does not want in the list, whatever the order.
     var hidden: [Place] = []
+    /// Whether the list ends with a line that counts the hidden sessions.
+    var showsHiddenLine = true
     /// The first one is the title of a session the user gave none. Never empty.
     private(set) var fields: [Field] = [.folder]
 
@@ -107,6 +109,7 @@ struct FloatingSessionsPrefs: Codable, Equatable, Sendable {
         order = (try? values.decode(Order.self, forKey: .order)) ?? defaults.order
         places = (try? values.decode([Place].self, forKey: .places)) ?? defaults.places
         hidden = (try? values.decode([Place].self, forKey: .hidden)) ?? defaults.hidden
+        showsHiddenLine = (try? values.decode(Bool.self, forKey: .showsHiddenLine)) ?? defaults.showsHiddenLine
         let saved = (try? values.decode([Field].self, forKey: .fields)) ?? []
         fields = saved.isEmpty ? defaults.fields : Field.allCases.filter(saved.contains)
     }
