@@ -189,7 +189,7 @@ enum TurnAnalysisMarkdownRenderer {
             ("Model(s)", header.models.isEmpty ? nil : header.models.joined(separator: ", ")),
             ("Started", header.startedAt.map(iso)),
             ("Ended", header.endedAt.map(iso)),
-            ("Steps", "\(header.stepCount) (\(header.billableStepCount) billable)"),
+            ("Steps", "\(header.stepCount)" + (header.billableStepCount.map { " (\($0) billable)" } ?? "")),
             ("Status", status(header)),
             ("Stop reasons", header.stopReasons.isEmpty ? nil : header.stopReasons.joined(separator: ", ")),
             ("Reasoning effort", header.reasoningEffort),
@@ -333,13 +333,14 @@ enum TurnAnalysisMarkdownRenderer {
         }
         lines.append("| skill | steps | tokens | cost | share of turn |")
         lines.append("|---|---|---|---|---|")
+        let hasUsage = bundle.header.billableStepCount != nil
         for skill in bundle.skills {
             lines.append(row(
                 skill.name,
                 integer(skill.stepCount),
-                integer(skill.tokens),
-                money(skill.costUSD),
-                percent(skill.shareOfTurn)
+                hasUsage ? integer(skill.tokens) : "—",
+                hasUsage ? money(skill.costUSD) : "—",
+                hasUsage ? percent(skill.shareOfTurn) : "—"
             ))
         }
         lines.append("")
