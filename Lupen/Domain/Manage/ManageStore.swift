@@ -283,10 +283,9 @@ final class ManageStore {
             // directory succeeded and the parent failed, keep the index
             // (the parent remains on disk, staying consistent — safe partial failure).
             for row in rows where row.filePaths.contains(where: { trashed.contains($0) }) {
+                indexPaths.append(contentsOf: row.filePaths)
                 if let raw = row.rawSessionId, let sources = try? store.sourceFiles(sessionRawId: raw) {
-                    indexPaths.append(contentsOf: sources.map(\.path))
-                } else {
-                    indexPaths.append(contentsOf: row.filePaths)
+                    indexPaths.append(contentsOf: sources.filter(\.isSubagent).map(\.path))
                 }
             }
             if !indexPaths.isEmpty {
@@ -311,7 +310,8 @@ final class ManageStore {
     nonisolated static func loadIndexed(from store: ProviderStore) -> [ManageReconciler.IndexedSession] {
         let sessions = (try? allSessions(store)) ?? []
         let sources = (try? store.allSourceFiles()) ?? []
-        let byRaw = Dictionary(grouping: sources) { $0.sessionRawId ?? "" }
+        let rawIds = Set(sessions.map(\.rawId))
+        let byRaw = Dictionary(grouping: sources) { owner(of: $0, among: rawIds) }
         return sessions.map { row in
             ManageReconciler.IndexedSession(
                 row: row,
@@ -319,6 +319,13 @@ final class ManageStore {
                 aggregate: nil   // unused by reconcile — avoids sessionListAggregates() GROUP BY cost.
             )
         }
+    }
+
+    /// The index files a resumed transcript under the session it starts with a
+    /// replay of. The Trash takes whole files, so there the name decides.
+    private nonisolated static func owner(of source: StoreSourceFile, among rawIds: Set<String>) -> String {
+        let name = URL(fileURLWithPath: source.path).deletingPathExtension().lastPathComponent
+        return !source.isSubagent && rawIds.contains(name) ? name : source.sessionRawId ?? ""
     }
 
     nonisolated static func allSessions(_ store: ProviderStore) throws -> [StoreSessionRow] {
