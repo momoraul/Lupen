@@ -256,11 +256,11 @@ final class AppStateStore: @unchecked Sendable {
 
                 let verifyStart = CFAbsoluteTimeGetCurrent()
                 let awaitingImport = try sessionsAwaitingImport?() ?? []
-                let verification = try verifier.verify(
-                    report: scan.report,
-                    againstSQLite: indexStore
-                ).treatingAsPending(awaitingImport, provider: source.kind)
-                try verifier.validateSourceUnchanged(scan: scan, source: source)
+                let compared = try verifier.verify(report: scan.report, againstSQLite: indexStore)
+                let changed = try verifier.sessionsChanged(since: scan, source: source, indexedIn: indexStore)
+                let verification = compared.treatingAsPending(
+                    awaitingImport.union(changed), provider: source.kind
+                )
                 let verifyElapsed = CFAbsoluteTimeGetCurrent() - verifyStart
                 let completedAt = Date()
                 let totalElapsed = completedAt.timeIntervalSince(startedAt)

@@ -135,11 +135,13 @@ enum GroundTruthVerifier {
         /// potentially different active store after a source switch.
         let sessionUsageAggregatesById: [String: StoreSessionUsageAggregate]
 
-        /// An imported session keeps its rows while its file grows, so only
-        /// the importer knows that it is behind.
+        /// An imported session keeps its rows while its file grows, so what
+        /// tells that it is behind is the importer or a look at its files.
         func treatingAsPending(_ rawSessionIds: Set<String>, provider: ProviderKind) -> SQLiteVerification {
             let behind = Set(rawSessionIds.map { ProviderScopedID(provider: provider, rawSessionId: $0).value })
-                .intersection(indexedSessionIds)
+                .intersection(indexedSessionIds.union(divergences.map {
+                    ProviderScopedID.normalize($0.sessionId, defaultProvider: provider)
+                }))
             guard !behind.isEmpty else { return self }
             return SQLiteVerification(
                 divergences: divergences.filter {
