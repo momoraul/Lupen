@@ -86,6 +86,7 @@ enum CodexSessionMetadataReader {
             agentRole: agentRole,
             subagentParentThreadId: envelope.payload?.subagentParentThreadId
                 ?? envelope.subagentParentThreadId,
+            isStartedByCodex: (envelope.payload?.source ?? envelope.source)?.subagent != nil,
             titleHint: nil,
             gitBranch: envelope.payload?.git?.branch ?? envelope.git?.branch
         )

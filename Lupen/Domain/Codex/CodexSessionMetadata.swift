@@ -15,6 +15,9 @@ struct CodexSessionMetadata: Equatable, Sendable {
     /// Paired with `agentNickname` to label a merged subagent in the turn outline.
     let agentRole: String?
     let subagentParentThreadId: String?
+    /// Codex began the session itself: a sub-agent of any kind, such as the
+    /// one that reviews approvals. Only some of them name their parent.
+    let isStartedByCodex: Bool
     let titleHint: String?
     /// `session_meta.payload.git.branch` — the checked-out branch when the
     /// rollout started. Absent when the cwd is not a git repository.
@@ -33,6 +36,7 @@ struct CodexSessionMetadata: Equatable, Sendable {
         agentNickname: String? = nil,
         agentRole: String? = nil,
         subagentParentThreadId: String? = nil,
+        isStartedByCodex: Bool = false,
         titleHint: String?,
         gitBranch: String? = nil
     ) {
@@ -48,6 +52,7 @@ struct CodexSessionMetadata: Equatable, Sendable {
         self.agentNickname = agentNickname
         self.agentRole = agentRole
         self.subagentParentThreadId = subagentParentThreadId
+        self.isStartedByCodex = isStartedByCodex
         self.titleHint = titleHint
         self.gitBranch = gitBranch
     }
@@ -87,6 +92,7 @@ struct CodexSessionMetadata: Equatable, Sendable {
             agentNickname: agentNickname,
             agentRole: agentRole,
             subagentParentThreadId: subagentParentThreadId,
+            isStartedByCodex: isStartedByCodex,
             titleHint: titleHint,
             gitBranch: gitBranch
         )
