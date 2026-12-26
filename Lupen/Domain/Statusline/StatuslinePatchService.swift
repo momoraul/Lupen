@@ -158,7 +158,8 @@ struct StatuslinePatchService: Sendable {
         // the user's settings (each one carries every other field they
         // had — theme, hooks, MCP secrets — so the privacy footprint
         // grows linearly with connect/disconnect cycles). Keep the 5
-        // most recent including the one we just wrote.
+        // most recent including the one we just wrote, and the one that
+        // Disconnect needs.
         pruneOldBackups(keeping: 5)
 
         return ConnectResult(backupURL: backupURL, chainTargetUsed: chainCommand)
@@ -168,7 +169,8 @@ struct StatuslinePatchService: Sendable {
     /// effort — failures are silent. Called automatically at the tail
     /// of every successful connect.
     private func pruneOldBackups(keeping keepCount: Int) {
-        for url in backupsNewestFirst().dropFirst(keepCount) {
+        let original = backupFromBeforeConnect(preferring: nil)?.url
+        for url in backupsNewestFirst().dropFirst(keepCount) where url != original {
             try? FileManager.default.removeItem(at: url)
         }
     }
@@ -179,15 +181,28 @@ struct StatuslinePatchService: Sendable {
     /// `~/.claude/lupen/ratelimit-samples.jsonl` — sample retention is
     /// the caller's choice (Disconnect alert offers it as a separate
     /// checkbox).
-    enum DisconnectError: Error, Equatable {
-        case backupMissing
+    enum DisconnectError: LocalizedError, Equatable {
+        case settingsMalformed
         case settingsRestoreFailed
+
+        var errorDescription: String? {
+            switch self {
+            case .settingsMalformed:
+                "~/.claude/settings.json is not valid JSON. Fix it first, then disconnect. Nothing was changed."
+            case .settingsRestoreFailed:
+                "~/.claude/settings.json could not be written."
+            }
+        }
     }
 
     func disconnect(restoringFrom backupURL: URL? = nil) throws {
         let backup = backupFromBeforeConnect(preferring: backupURL)
+        let settings = readJSON()
+        if settings == nil, FileManager.default.fileExists(atPath: claudeSettingsURL.path) {
+            throw DisconnectError.settingsMalformed
+        }
         do {
-            if let current = readJSON() {
+            if let current = settings {
                 let reverted = Self.reverting(current, to: backup?.json, wrapperPath: wrapperScriptURL.path)
                 if let backup, NSDictionary(dictionary: reverted).isEqual(to: backup.json) {
                     // Nothing else changed since, so the user gets their own
@@ -213,8 +228,14 @@ struct StatuslinePatchService: Sendable {
         wrapperPath: String
     ) -> [String: Any] {
         var json = current
-        if (json["statusLine"] as? [String: Any])?["command"] as? String == wrapperPath {
-            json["statusLine"] = original?["statusLine"]
+        if var statusLine = json["statusLine"] as? [String: Any], statusLine["command"] as? String == wrapperPath {
+            if original == nil, let own = (json["env"] as? [String: Any])?["LUPEN_NEXT_STATUSLINE"] {
+                // The wrapper has been calling it.
+                statusLine["command"] = own
+                json["statusLine"] = statusLine
+            } else {
+                json["statusLine"] = original?["statusLine"]
+            }
         }
         if var env = json["env"] as? [String: Any], env.removeValue(forKey: "LUPEN_NEXT_STATUSLINE") != nil {
             json["env"] = env.isEmpty && original?["env"] == nil ? nil : env
@@ -340,13 +361,15 @@ struct StatuslinePatchService: Sendable {
     /// The newest settings from before Lupen was connected. Reconfiguring
     /// connects again, so even the backup the caller names may already hold
     /// the wrapper that is about to go.
-    private func backupFromBeforeConnect(preferring named: URL?) -> (data: Data, json: [String: Any])? {
+    private func backupFromBeforeConnect(
+        preferring named: URL?
+    ) -> (url: URL, data: Data, json: [String: Any])? {
         for url in [named].compactMap({ $0 }) + backupsNewestFirst() {
             guard let data = try? Data(contentsOf: url),
                   let json = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
                   (json["statusLine"] as? [String: Any])?["command"] as? String != wrapperScriptURL.path
             else { continue }
-            return (data, json)
+            return (url, data, json)
         }
         return nil
     }
