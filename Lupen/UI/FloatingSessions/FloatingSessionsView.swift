@@ -76,7 +76,7 @@ struct FloatingSessionsView: View {
         if let entries = model.entries {
             let hidden = model.hiddenEntries
             if entries.isEmpty, hidden.isEmpty {
-                message("No open Claude Code sessions")
+                message(FloatingSessionText.emptyList(of: model.providers))
             } else {
                 let labels = model.labels
                 TimelineView(.periodic(from: .now, by: 30)) { timeline in
@@ -432,6 +432,15 @@ private struct FloatingSessionsMenu: View {
                 .disabled(model.settings.floatingSessions.fields == [field])
             }
         }
+        Section("Show Sessions Of") {
+            ForEach(ProviderKind.allCases) { provider in
+                Toggle(provider.descriptor.displayName, isOn: Binding(
+                    get: { model.settings.floatingSessions[provider] },
+                    set: { model.settings.floatingSessions[provider] = $0 }
+                ))
+                .disabled(model.providers == [provider])
+            }
+        }
         Section("Order") {
             ForEach(FloatingSessionsPrefs.Order.allCases, id: \.self) { order in
                 Toggle(order.title, isOn: Binding(
@@ -544,6 +553,12 @@ private struct FloatingSessionTitle: View {
                     }
                 }
                 .frame(maxWidth: .infinity, alignment: .leading)
+                if model.providers.count > 1, entry.session.provider == .codex {
+                    Text(entry.session.provider.descriptor.shortDisplayName)
+                        .font(.system(size: 11))
+                        .foregroundStyle(.secondary)
+                        .fixedSize()
+                }
                 Text(FloatingSessionText.badge(for: entry, now: now))
                     .font(.system(size: 11, weight: entry.state == .waiting ? .semibold : .regular).monospacedDigit())
                     .foregroundStyle(Color.session(entry.state))
@@ -562,7 +577,8 @@ private struct FloatingSessionTitle: View {
         .padding(.vertical, 3)
         .contentShape(Rectangle())
         .help(FloatingSessionText.names(
-            of: entry, label: label, showsBranch: model.settings.floatingSessions[.branch]
+            of: entry, label: label, showsBranch: model.settings.floatingSessions[.branch],
+            showsProvider: model.providers.count > 1
         ))
         .accessibilityElement(children: isEditing ? .contain : .combine)
     }
@@ -752,10 +768,18 @@ struct FloatingReplyArea: View {
                 field
                 if let status { status }
             }
+        case .ownAppOnly:
+            if let link = entry.session.link, NSWorkspace.shared.urlForApplication(toOpen: link) != nil {
+                notice("Codex takes replies in its own app.", action: "Open in Codex") {
+                    NSWorkspace.shared.open(link)
+                }
+            } else {
+                notice("Codex takes replies only where this session is open.")
+            }
         case .off:
-            settingsNotice("Replies from here are off.", action: "Set Up…")
+            notice("Replies from here are off.", action: "Set Up…", perform: model.openReplySettings)
         case .needsUpdate:
-            settingsNotice("The reply plugin needs an update.", action: "Update…")
+            notice("The reply plugin needs an update.", action: "Update…", perform: model.openReplySettings)
         case .needsReload:
             notice("To reply from here, type /reload-plugins in this session once.")
         case .needsNewerClaude:
@@ -799,10 +823,10 @@ struct FloatingReplyArea: View {
         }
     }
 
-    private func settingsNotice(_ text: String, action: String) -> some View {
+    private func notice(_ text: String, action: String, perform: @escaping () -> Void) -> some View {
         HStack(alignment: .firstTextBaseline, spacing: 6) {
             notice(text)
-            Button(action, action: model.openReplySettings)
+            Button(action, action: perform)
                 .buttonStyle(.link)
                 .font(.system(size: 12))
         }

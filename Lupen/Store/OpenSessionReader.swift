@@ -43,6 +43,8 @@ struct OpenSession: Equatable, Sendable, Identifiable {
     /// The Claude Code release the process runs, e.g. `2.1.358`.
     var claudeVersion: String?
     var provider = ProviderKind.claudeCode
+    /// Shows the session in the app that has it open.
+    var link: URL?
 
     var id: String { sessionId }
 

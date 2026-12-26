@@ -388,9 +388,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation {
             openSessionBoard.openIndex = { [weak self] in self?.openClaudeCodeIndex() }
             let floating = FloatingSessionsController(
                 board: openSessionBoard,
+                codexBoard: OpenCodexBoard(),
                 settings: settings,
                 replies: sessionReplies,
-                openInLupen: { dashboard.showOverview(sessionId: $0) },
+                openInLupen: {
+                    dashboard.showOverview(sessionId: $0, sourceId: ProviderScopedID(value: $0)?.provider.rawValue)
+                },
                 openReplySettings: { [weak self] in self?.showPreferences(.floatingSessions) }
             )
             floatingSessionsController = floating

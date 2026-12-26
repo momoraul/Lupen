@@ -64,7 +64,10 @@ enum SessionOverviewWording {
     /// What to know first: the question while it waits, the ask while it
     /// works, what the session is about otherwise.
     static func contextLine(for entry: OpenSessionBoard.Entry) -> String {
-        guard let overview = entry.overview else { return "Not indexed yet" }
+        guard let overview = entry.overview else {
+            // Codex's transcript is read directly.
+            return entry.session.provider == .codex ? "No prompts yet" : "Not indexed yet"
+        }
         if let waiting = overview.waiting { return text(for: waiting) }
         switch overview.now {
         case .stopped(let reason): return summary(of: reason)

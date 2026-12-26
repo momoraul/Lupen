@@ -25,7 +25,9 @@ final class OpenCodexReader {
     }
 
     private struct Conversation {
-        let metadata: CodexSessionMetadata
+        /// Where the session began.
+        let folder: String?
+        let link: URL?
         /// What the index knew when the session was opened.
         let history: [DialogueStep]
         var tail: CodexRolloutTail
@@ -145,12 +147,13 @@ final class OpenCodexReader {
             kind: .interactive,
             name: name,
             isNameDerived: false,
-            cwd: conversation.tail.folder ?? conversation.metadata.cwd,
+            cwd: conversation.tail.folder ?? conversation.folder,
             startedAt: lock.createdAt,
             status: Self.status(after: conversation.tail.lastTurnEvent, openedAt: lock.createdAt),
             statusUpdatedAt: conversation.tail.lastTurnEvent?.date
         )
         session.provider = .codex
+        session.link = conversation.link
         if readsBranch, let head = session.cwd.flatMap(GitHead.file) {
             paths.insert(head.path)
             session.branch = GitHead.branch(in: head)
@@ -190,7 +193,13 @@ final class OpenCodexReader {
                 .warning, "Codex index not readable for an open session: \(error)", context: "Store"
             )
         }
-        return Conversation(metadata: metadata, history: history, tail: CodexRolloutTail(url: rollout))
+        return Conversation(
+            folder: metadata.cwd,
+            // One from the command line is open in a terminal.
+            link: metadata.originator == "Codex Desktop" ? URL(string: "codex://threads/\(id)") : nil,
+            history: history,
+            tail: CodexRolloutTail(url: rollout)
+        )
     }
 
     /// A turn that began before the session was opened ended with the process

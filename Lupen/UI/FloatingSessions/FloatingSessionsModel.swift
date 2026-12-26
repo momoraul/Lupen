@@ -16,6 +16,8 @@ final class FloatingSessionsModel {
 
     enum ReplyAvailability: Equatable {
         case ready
+        /// Codex takes no messages from outside.
+        case ownAppOnly
         /// The user has not installed the reply plugin.
         case off
         /// This version of Lupen comes with a newer plugin.
@@ -44,6 +46,7 @@ final class FloatingSessionsModel {
 
     let settings: AppSettings
     private let board: OpenSessionBoard
+    private let codexBoard: OpenCodexBoard?
     private let reader: OpenSessionReader
     private let replies: SessionReplies
     @ObservationIgnored let openReplySettings: () -> Void
@@ -65,12 +68,14 @@ final class FloatingSessionsModel {
 
     init(
         board: OpenSessionBoard,
+        codexBoard: OpenCodexBoard? = nil,
         settings: AppSettings,
         reader: OpenSessionReader = OpenSessionReader(),
         replies: SessionReplies,
         openReplySettings: @escaping () -> Void = {}
     ) {
         self.board = board
+        self.codexBoard = codexBoard
         self.settings = settings
         self.reader = reader
         self.replies = replies
@@ -89,7 +94,7 @@ final class FloatingSessionsModel {
     }
 
     var allEntries: [OpenSessionBoard.Entry]? {
-        guard let entries = board.entries else { return nil }
+        guard let entries = openEntries else { return nil }
         let prefs = settings.floatingSessions
         if prefs.order.movesOnItsOwn, let held, held.order == prefs.order {
             return SessionArrangement.sorted(entries, like: held.ids)
@@ -97,7 +102,29 @@ final class FloatingSessionsModel {
         return SessionArrangement.arranged(entries, by: prefs.order, places: prefs.places)
     }
 
-    var isUnreadable: Bool { board.isUnreadable }
+    /// Of every agent that is turned on, in the order they were opened. nil
+    /// until they are loaded, and when none can be read.
+    private var openEntries: [OpenSessionBoard.Entry]? {
+        let prefs = settings.floatingSessions
+        let codex = prefs[.codex] ? codexBoard?.entries : []
+        guard prefs[.claudeCode] else { return codex }
+        guard let claude = board.entries else {
+            // One that cannot be read should not take the other one away.
+            return board.isUnreadable && codex?.isEmpty == false ? codex : nil
+        }
+        // Not worth waiting for: Codex's take a moment, Claude Code's seconds.
+        guard let codex, !codex.isEmpty else { return claude }
+        return (claude + codex).sorted {
+            ($0.session.startedAt ?? .distantPast) < ($1.session.startedAt ?? .distantPast)
+        }
+    }
+
+    /// Why there are no entries, unless they are still being loaded.
+    var isUnreadable: Bool {
+        settings.floatingSessions[.claudeCode] ? board.isUnreadable : codexBoard?.isUnreadable ?? false
+    }
+
+    var providers: [ProviderKind] { settings.floatingSessions.providers }
 
     var level: FloatingSessionsPrefs.Level {
         get { settings.floatingSessions.level }
@@ -134,7 +161,15 @@ final class FloatingSessionsModel {
 
     /// All of an answer, as it was written.
     func text(of answer: SessionOverview.Answer, in entry: OpenSessionBoard.Entry) async -> String? {
-        await board.text(of: answer, in: entry)
+        switch entry.session.provider {
+        case .claudeCode: await board.text(of: answer, in: entry)
+        case .codex: await codexBoard?.text(of: answer, in: entry)
+        }
+    }
+
+    /// The main window shows nothing of a source that is turned off.
+    func canOpenInLupen(_ entry: OpenSessionBoard.Entry) -> Bool {
+        settings.enabledResolvedSources.contains { $0.id == entry.session.provider.rawValue }
     }
 
     // MARK: - Order
@@ -185,7 +220,7 @@ final class FloatingSessionsModel {
     }
 
     private func rememberPlaces() {
-        guard order == .manual, let sessions = board.entries?.map(\.session) else { return }
+        guard order == .manual, let sessions = openEntries?.map(\.session) else { return }
         let places = SessionArrangement.updated(settings.floatingSessions.places, for: sessions, now: Date())
         if places != settings.floatingSessions.places { settings.floatingSessions.places = places }
     }
@@ -194,7 +229,7 @@ final class FloatingSessionsModel {
 
     private var hiddenIds: Set<String> {
         let hidden = settings.floatingSessions.hidden
-        guard !hidden.isEmpty, let sessions = board.entries?.map(\.session) else { return [] }
+        guard !hidden.isEmpty, let sessions = openEntries?.map(\.session) else { return [] }
         return Set(SessionArrangement.updatedHidden(hidden, for: sessions, now: Date()).map(\.sessionId))
     }
 
@@ -234,7 +269,7 @@ final class FloatingSessionsModel {
     }
 
     private func rememberHidden() {
-        guard let sessions = board.entries?.map(\.session) else { return }
+        guard let sessions = openEntries?.map(\.session) else { return }
         let hidden = SessionArrangement.updatedHidden(settings.floatingSessions.hidden, for: sessions, now: Date())
         if hidden != settings.floatingSessions.hidden { settings.floatingSessions.hidden = hidden }
         if hiddenEntries.isEmpty { showsHidden = false }
@@ -303,6 +338,7 @@ final class FloatingSessionsModel {
     // MARK: - Replying
 
     func replyAvailability(for session: OpenSession) -> ReplyAvailability {
+        guard session.provider == .claudeCode else { return .ownAppOnly }
         switch replies.pluginState {
         case .notInstalled: return .off
         case .needsUpdate: return .needsUpdate

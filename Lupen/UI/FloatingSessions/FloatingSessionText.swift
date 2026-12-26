@@ -21,12 +21,20 @@ enum FloatingSessionText {
         return since.map { elapsed(since: $0, now: now) } ?? ""
     }
 
+    static func emptyList(of providers: [ProviderKind]) -> String {
+        let name = providers.count == 1 ? providers.first.map { "\($0.descriptor.displayName) " } : nil
+        return "No open \(name ?? "")sessions"
+    }
+
     /// The parts of a session's name in full.
-    static func names(of entry: OpenSessionBoard.Entry, label: SessionLabel?, showsBranch: Bool) -> String {
+    static func names(
+        of entry: OpenSessionBoard.Entry, label: SessionLabel?, showsBranch: Bool, showsProvider: Bool = false
+    ) -> String {
         var lines = label.flatMap { $0.titleField == nil ? [$0.title] : nil } ?? []
         if let cwd = entry.session.cwd { lines.append("Folder: \((cwd as NSString).abbreviatingWithTildeInPath)") }
         lines.append("Session: \(entry.title)")
         if showsBranch { lines.append("Branch: \(entry.session.branch ?? "none")") }
+        if showsProvider { lines.append("Agent: \(entry.session.provider.descriptor.displayName)") }
         return lines.joined(separator: "\n")
     }
 

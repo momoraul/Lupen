@@ -19,6 +19,7 @@ final class FloatingSessionsController: NSObject, NSWindowDelegate {
     private static let fadedAlpha: CGFloat = 0.55
 
     private let board: OpenSessionBoard
+    private let codexBoard: OpenCodexBoard?
     private let settings: AppSettings
     private let model: FloatingSessionsModel
     private let openInLupen: (String) -> Void
@@ -42,6 +43,7 @@ final class FloatingSessionsController: NSObject, NSWindowDelegate {
 
     init(
         board: OpenSessionBoard,
+        codexBoard: OpenCodexBoard? = nil,
         settings: AppSettings,
         replies: SessionReplies,
         frameAutosaveName: String? = defaultFrameAutosaveName,
@@ -49,9 +51,11 @@ final class FloatingSessionsController: NSObject, NSWindowDelegate {
         openReplySettings: @escaping () -> Void = {}
     ) {
         self.board = board
+        self.codexBoard = codexBoard
         self.settings = settings
         self.model = FloatingSessionsModel(
-            board: board, settings: settings, replies: replies, openReplySettings: openReplySettings
+            board: board, codexBoard: codexBoard, settings: settings, replies: replies,
+            openReplySettings: openReplySettings
         )
         self.frameAutosaveName = frameAutosaveName
         self.openInLupen = openInLupen
@@ -69,6 +73,7 @@ final class FloatingSessionsController: NSObject, NSWindowDelegate {
     }
 
     private func apply() {
+        codexBoard?.follow(settings.floatingSessions)
         guard settings.floatingSessions.isShown else {
             card?.orderOut(nil)
             panel?.orderOut(nil)
@@ -104,7 +109,7 @@ final class FloatingSessionsController: NSObject, NSWindowDelegate {
                 guard let self, self.panel?.hasMovedSinceMouseDown == false else { return }
                 self.model.isCollapsed = false
             },
-            onOpenInLupen: { [weak self] in self?.openSession($0) },
+            onOpenInLupen: openInLupen,
             onHide: { [weak self] in self?.settings.floatingSessions.isShown = false }
         ))
         hosting.sizingOptions = []
@@ -203,7 +208,7 @@ final class FloatingSessionsController: NSObject, NSWindowDelegate {
                 self?.cardHeight = height
                 self?.layoutCard()
             },
-            onOpenInLupen: { [weak self] in self?.openSession($0) }
+            onOpenInLupen: openInLupen
         ))
         hosting.sizingOptions = []
         hosting.onPointerInside = { [weak self] in self?.pointerChanged($0) }
@@ -263,10 +268,6 @@ final class FloatingSessionsController: NSObject, NSWindowDelegate {
         for window in [panel, card].compactMap(\.self) {
             window.animator().alphaValue = isFaded ? Self.fadedAlpha : 1
         }
-    }
-
-    private func openSession(_ rawId: String) {
-        openInLupen(ProviderScopedID(provider: .claudeCode, rawSessionId: rawId).value)
     }
 
     // MARK: - NSWindowDelegate

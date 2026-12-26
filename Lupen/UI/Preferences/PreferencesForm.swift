@@ -141,6 +141,17 @@ struct PreferencesForm: View {
 
             Section {
                 Toggle("Show Floating Sessions Window", isOn: $settings.floatingSessions.isShown)
+                LabeledContent("Show Sessions Of") {
+                    VStack(alignment: .leading, spacing: 6) {
+                        ForEach(ProviderKind.allCases) { provider in
+                            Toggle(provider.descriptor.displayName, isOn: $settings.floatingSessions[provider])
+                                .toggleStyle(.checkbox)
+                                .disabled(settings.floatingSessions.providers == [provider])
+                        }
+                    }
+                }
+                .disabled(!settings.floatingSessions.isShown)
+                .padding(.leading, 20)
                 LabeledContent("Each Session Shows") {
                     VStack(alignment: .leading, spacing: 6) {
                         ForEach(FloatingSessionsPrefs.Field.allCases, id: \.self) { field in
@@ -169,7 +180,7 @@ struct PreferencesForm: View {
             } header: {
                 Text("Floating Sessions")
             } footer: {
-                Text("A small window that stays above other apps and shows which open Claude Code sessions are working and which are waiting on you. Click a session to see its context, or drag it to where you want it. Control-click it to give it a title of your own, which takes the place of the folder name, or to hide it until you click the line at the end of the list.")
+                Text("A small window that stays above other apps and shows which open sessions are working and which are waiting on you. Click a session to see its context, or drag it to where you want it. Control-click it to give it a title of your own, which takes the place of the folder name, or to hide it until you click the line at the end of the list. Codex does not tell when it asks for an approval, so its session counts as working until you answer.")
                     .font(.caption)
                     .foregroundStyle(.secondary)
                     .fixedSize(horizontal: false, vertical: true)

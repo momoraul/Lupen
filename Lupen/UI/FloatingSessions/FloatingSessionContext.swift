@@ -162,8 +162,10 @@ struct FloatingSessionContext: View {
         HStack {
             Text(title).fontWeight(.semibold).accessibilityAddTraits(.isHeader)
             Spacer()
-            Button("Open in Lupen") { onOpenInLupen(entry.id) }
-                .buttonStyle(.link)
+            if model.canOpenInLupen(entry) {
+                Button("Open in Lupen") { onOpenInLupen(entry.scopedSessionId) }
+                    .buttonStyle(.link)
+            }
         }
         .font(.system(size: 11.5))
     }
