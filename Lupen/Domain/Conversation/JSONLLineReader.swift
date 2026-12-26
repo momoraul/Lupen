@@ -88,7 +88,9 @@ enum JSONLLineReader {
                         lineOrdinal: lineOrdinal
                     )
                     lineOrdinal += 1
-                    if try !handler(record) {
+                    // What decoding a line leaves behind stays without the pool
+                    // as well: as much as half the size of a large rollout.
+                    if try !autoreleasepool(invoking: { try handler(record) }) {
                         return currentOffset
                     }
                 }
