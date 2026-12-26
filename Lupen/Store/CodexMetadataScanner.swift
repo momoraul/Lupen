@@ -54,6 +54,8 @@ struct CodexMetadataScanner: Sendable {
         var seededSessions = 0
         var visibleSessions = 0
         var prunedSessions = 0
+        /// Changed, but left as they were because their session is resting.
+        var restingPaths: Set<String> = []
     }
 
     let writer: any ImportWriting
@@ -61,8 +63,9 @@ struct CodexMetadataScanner: Sendable {
 
     // MARK: - Scan
 
+    /// A changed file that `isResting` keeps its row as it is.
     @discardableResult
-    func scan(codexHome: URL) throws -> Summary {
+    func scan(codexHome: URL, isResting: (String) -> Bool = { _ in false }) throws -> Summary {
         let discovery = CodexSessionDiscovery(codexHome: codexHome)
         let inventory = discovery.discoverRolloutFilesWithDiagnostics()
         let files = inventory.files
@@ -174,6 +177,8 @@ struct CodexMetadataScanner: Sendable {
                 if desired != existing {
                     sourcesToUpsert.append(desired)
                 }
+            } else if isResting(file.path) {
+                summary.restingPaths.insert(file.path)
             } else {
                 summary.changedSources += 1
                 sourcesToUpsert.append(desired)

@@ -152,6 +152,9 @@ final class ProviderIndexCoordinator: @unchecked Sendable {
             label: "io.lupen.provider-index.\(source.provider.rawValue)",
             qos: .utility
         )
+        // A Codex session is read as a whole each time. Gigabytes take
+        // minutes, so the usual limit would not let it rest for long enough.
+        if case .codex = source { configuration.livePace.longestRest = 600 }
     }
 
     // MARK: - Lifecycle
@@ -324,9 +327,7 @@ final class ProviderIndexCoordinator: @unchecked Sendable {
             case .claude(let projectsDirectory):
                 inventoryComplete = try scanClaude(projectsDirectory, generation: generation)
             case .codex(let codexHome):
-                inventoryComplete = try CodexMetadataScanner(writer: store)
-                    .scan(codexHome: codexHome)
-                    .inventoryComplete
+                inventoryComplete = try scanCodex(codexHome, generation: generation)
             }
             guard inventoryComplete else {
                 guard let sink = metadataScanEventSink(
@@ -399,19 +400,31 @@ final class ProviderIndexCoordinator: @unchecked Sendable {
         return summary.inventoryComplete
     }
 
+    /// Codex groups files by facts of the whole set. So there is no
+    /// `inventory` to look at changed files alone with: every pass ends up
+    /// here.
+    private func scanCodex(_ codexHome: URL, generation: UInt64) throws -> Bool {
+        defer { withState { self.live.didLook() } }
+        let now = Date()
+        let live: LiveChanges = withState {
+            self.live.didStartFullScan(now: now)
+            return self.live
+        }
+        let summary = try CodexMetadataScanner(writer: store).scan(
+            codexHome: codexHome, isResting: { live.isResting($0, now: now) }
+        )
+        withState {
+            guard lifecycleGeneration == generation else { return }
+            self.live.add(summary.restingPaths)
+        }
+        return summary.inventoryComplete
+    }
+
     // MARK: - Live changes
 
     /// The watcher saw these files change. `filesCameOrWent` also stands for
     /// events that were lost.
     func noteChanges(paths: Set<String>, filesCameOrWent: Bool) {
-        guard case .claude = source else {
-            // Codex groups files by facts of the whole set, so it always
-            // needs the full scan.
-            let touched = Set(paths.compactMap { try? store.sourceFile(path: $0)?.sessionRawId })
-            requestRescan()
-            for sessionRawId in touched.sorted() { prioritize(sessionRawId: sessionRawId) }
-            return
-        }
         // A workflow keeps a log next to its transcripts. The index has no
         // use for it, and would take it for a new file every time.
         let transcripts = paths.filter {
@@ -419,7 +432,8 @@ final class ProviderIndexCoordinator: @unchecked Sendable {
         }
         withState {
             live.add(transcripts)
-            if filesCameOrWent || inventory == nil { live.requireFullScan() }
+            if filesCameOrWent { live.requireFullScan() }
+            if case .claude = source, inventory == nil { live.requireFullScan() }
             schedulePass()
         }
     }
@@ -702,32 +716,33 @@ final class ProviderIndexCoordinator: @unchecked Sendable {
             // Unit-scoped fetch (5.7): the full-table fetch here made
             // import throughput quadratic in source count.
             let sources = try store.sourceFiles(sessionRawId: sessionRawId)
-            switch source {
-            case .claude:
-                let started = Date()
-                var outcome: ClaudeDetailImporter.Outcome?
-                defer {
-                    withState {
-                        if lifecycleGeneration == generation {
-                            live.rest(
-                                sessionRawId, paths: sources.map(\.path), importedSince: started,
-                                tailOnly: outcome?.tailOffset != nil, now: Date()
-                            )
-                            schedulePass()
-                        }
+            let started = Date()
+            var readTailOnly = false
+            defer {
+                withState {
+                    if lifecycleGeneration == generation {
+                        live.rest(
+                            sessionRawId, paths: sources.map(\.path), importedSince: started,
+                            tailOnly: readTailOnly, now: Date()
+                        )
+                        schedulePass()
                     }
                 }
+            }
+            switch source {
+            case .claude:
                 var importerConfiguration = ClaudeDetailImporter.Configuration()
                 importerConfiguration.writeBatchRowLimit = configuration.writeBatchRowLimit
                 let importer = ClaudeDetailImporter(
                     writer: store, configuration: importerConfiguration
                 )
-                outcome = try importer.importUnit(
+                let outcome = try importer.importUnit(
                     ClaudeImportUnit.unit(
                         forSessionRawId: sessionRawId, projectPath: nil, sources: sources
                     ),
                     isCancelled: isCancelled
                 )
+                readTailOnly = outcome.tailOffset != nil
             case .codex(let codexHome):
                 var importerConfiguration = CodexDetailImporter.Configuration()
                 importerConfiguration.writeBatchRowLimit = configuration.writeBatchRowLimit
