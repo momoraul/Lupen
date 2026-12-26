@@ -94,11 +94,11 @@ enum SessionArrangement {
     }
 
     private static func isSameProcess(_ place: Place, _ session: OpenSession) -> Bool {
-        place.pid == session.pid && place.cwd == session.cwd
+        place.pid != nil && place.pid == session.pid && place.cwd == session.cwd
     }
 
     private static func isSameWork(_ place: Place, _ session: OpenSession) -> Bool {
-        place.name != nil && place.name == session.name && place.cwd == session.cwd
+        !session.keepsItsId && place.name != nil && place.name == session.name && place.cwd == session.cwd
     }
 
     private static func isMovedToBackground(_ place: Place, _ session: OpenSession) -> Bool {
@@ -164,7 +164,8 @@ enum SessionArrangement {
 private extension FloatingSessionsPrefs.Place {
     init(_ session: OpenSession) {
         self.init(
-            sessionId: session.sessionId, pid: session.pid, name: session.name, cwd: session.cwd, closedAt: nil
+            sessionId: session.sessionId, pid: session.pid, name: session.keepsItsId ? nil : session.name,
+            cwd: session.cwd, closedAt: nil
         )
     }
 }

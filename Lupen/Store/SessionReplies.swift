@@ -43,7 +43,7 @@ final class SessionReplies {
     }
 
     func isListening(_ session: OpenSession) -> Bool {
-        listeners[session.pid] == session.sessionId
+        session.pid.map { listeners[$0] == session.sessionId } ?? false
     }
 
     // MARK: - Plugin

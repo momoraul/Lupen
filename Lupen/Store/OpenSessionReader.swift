@@ -7,7 +7,7 @@
 
 import Foundation
 
-/// A Claude Code session that is running right now.
+/// A session that an agent has open right now.
 struct OpenSession: Equatable, Sendable, Identifiable {
 
     enum Kind: Equatable, Sendable {
@@ -26,7 +26,8 @@ struct OpenSession: Equatable, Sendable, Identifiable {
         case unknown(String?)
     }
 
-    let pid: Int32
+    /// nil for Codex, where one process has several sessions open.
+    let pid: Int32?
     /// Without the provider prefix, i.e. `Session.rawSessionId`.
     let sessionId: String
     let kind: Kind
@@ -41,8 +42,15 @@ struct OpenSession: Equatable, Sendable, Identifiable {
     var branch: String?
     /// The Claude Code release the process runs, e.g. `2.1.358`.
     var claudeVersion: String?
+    var provider = ProviderKind.claudeCode
 
     var id: String { sessionId }
+
+    /// `Session.id` of the same conversation in the index.
+    var scopedId: String { ProviderScopedID(provider: provider, rawSessionId: sessionId).value }
+
+    /// Claude Code goes on under a new id after `/clear` and `/bg`.
+    var keepsItsId: Bool { provider != .claudeCode }
 
     var activity: SessionActivity {
         switch status {
@@ -123,7 +131,7 @@ struct OpenSessionReader: Sendable {
             if newestById.isEmpty { return .unreadable }
         }
         return .sessions(newestById.values.sorted {
-            ($0.startedAt ?? .distantPast, $0.pid) < ($1.startedAt ?? .distantPast, $1.pid)
+            ($0.startedAt ?? .distantPast, $0.pid ?? 0) < ($1.startedAt ?? .distantPast, $1.pid ?? 0)
         })
     }
 
@@ -335,7 +343,7 @@ final class OpenSessionWatcher: @unchecked Sendable {
     /// A killed process leaves its file untouched, so no file event arrives.
     private func followExits(of listing: OpenSessionListing) {
         var pids: Set<Int32> = []
-        if case .sessions(let sessions) = listing { pids = Set(sessions.map(\.pid)) }
+        if case .sessions(let sessions) = listing { pids = Set(sessions.compactMap(\.pid)) }
         for (pid, source) in exitSources where !pids.contains(pid) {
             source.cancel()
             exitSources[pid] = nil

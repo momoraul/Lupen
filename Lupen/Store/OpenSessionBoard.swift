@@ -22,10 +22,7 @@ final class OpenSessionBoard {
 
         var id: String { session.id }
 
-        /// `Session.id` of the same conversation in the index.
-        var scopedSessionId: String {
-            ProviderScopedID(provider: .claudeCode, rawSessionId: session.sessionId).value
-        }
+        var scopedSessionId: String { session.scopedId }
 
         var state: SessionOverview.State {
             if let overview { return overview.state }
@@ -250,7 +247,7 @@ final class OpenSessionBoard {
             var overview: SessionOverview?
             if let source {
                 overview = await loader.load(
-                    sessionId: ProviderScopedID(provider: .claudeCode, rawSessionId: session.sessionId).value,
+                    sessionId: session.scopedId,
                     source: source,
                     activity: session.activity
                 )

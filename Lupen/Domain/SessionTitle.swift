@@ -7,8 +7,7 @@
 
 import Foundation
 
-/// A title the user gave a Claude Code session in Lupen. Claude Code does not
-/// know about it.
+/// A title the user gave a session in Lupen. The agent does not know about it.
 struct SessionTitle: Codable, Equatable, Sendable {
 
     /// Where the session last ran. `/clear` changes the session id and `/bg`
@@ -22,7 +21,7 @@ struct SessionTitle: Codable, Equatable, Sendable {
     /// Without the provider prefix, i.e. `Session.rawSessionId`.
     let sessionId: String
     var text: String
-    /// nil once a newer session carries the title on.
+    /// nil once a newer session carries the title on, and where the id stays.
     var trace: Trace?
 }
 
@@ -33,7 +32,7 @@ extension [SessionTitle] {
     }
 
     func text(for session: Session) -> String? {
-        session.provider == .claudeCode ? text(for: session.rawSessionId) : nil
+        text(for: session.rawSessionId)
     }
 
     /// nil removes the title.
@@ -74,7 +73,8 @@ extension [SessionTitle] {
 }
 
 private extension SessionTitle.Trace {
-    init(_ session: OpenSession) {
-        self.init(pid: session.pid, name: session.name, cwd: session.cwd)
+    init?(_ session: OpenSession) {
+        guard let pid = session.pid, !session.keepsItsId else { return nil }
+        self.init(pid: pid, name: session.name, cwd: session.cwd)
     }
 }

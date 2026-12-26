@@ -30,10 +30,11 @@ struct FloatingSessionsPrefs: Codable, Equatable, Sendable {
     }
 
     /// A session the user moved or hid. `/clear` changes the session id and
-    /// `/bg` the process as well, so more than the id is kept.
+    /// `/bg` the process as well, so more than the id is kept — except for a
+    /// session that keeps its id.
     struct Place: Codable, Equatable, Sendable {
         var sessionId: String
-        var pid: Int32
+        var pid: Int32?
         var name: String?
         var cwd: String?
         /// When the session was first seen gone. nil while it is open.

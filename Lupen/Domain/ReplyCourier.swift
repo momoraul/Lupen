@@ -109,9 +109,10 @@ struct ReplyCourier: Sendable {
         to session: OpenSession,
         signedWith key: P256.Signing.PrivateKey
     ) async -> Result<Receipt, Failure> {
+        guard let pid = session.pid else { return .failure(.rejected) }
         let id = UUID().uuidString
-        let inbox = file(session, "msg")
-        let answer = file(session, "result")
+        let inbox = file(pid, "msg")
+        let answer = file(pid, "result")
         unlink(answer.path)
         do {
             let body = try Self.envelope(id: id, session: session, text: prompt, at: Date(), key: key)
@@ -132,7 +133,7 @@ struct ReplyCourier: Sendable {
     ) throws -> String {
         struct Message: Encodable {
             let id: String
-            let pid: Int32
+            let pid: Int32?
             let session: String
             let issuedAt: Int64
             let text: String
@@ -146,8 +147,8 @@ struct ReplyCourier: Sendable {
         return "\(payload).\(signature)"
     }
 
-    private func file(_ session: OpenSession, _ kind: String) -> URL {
-        directory.appendingPathComponent("\(session.pid).\(kind)")
+    private func file(_ pid: Int32, _ kind: String) -> URL {
+        directory.appendingPathComponent("\(pid).\(kind)")
     }
 
     /// Appears whole: the plugin may look at any moment.
