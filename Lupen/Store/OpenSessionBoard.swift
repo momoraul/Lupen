@@ -115,8 +115,9 @@ final class OpenSessionBoard {
             knownIndex = Index(source: current, importDelayedChanges: store.importDelayedChanges ?? { _ in })
         } else if knownIndex == nil, settings.floatingSessions.isShown, let index = openIndex?() {
             knownIndex = index
-            // It has yet to import what changed since the app last ran.
-            refreshLater(after: [3, 10, 30])
+            // It has yet to import what changed since the app last ran, large
+            // sessions last.
+            refreshLater(after: [3, 10, 30, 120, 600])
         }
         return knownIndex?.source
     }
