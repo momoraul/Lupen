@@ -28,18 +28,9 @@ struct RenderContext {
         Process.launchedProcess(launchPath: "/usr/bin/open", arguments: [url.path])
     }
 
-    /// Reveal a file path (image/attachment) in Finder on click. Ported for parity.
-    var revealInFinder: (URL) -> Void = { url in
-        let path = url.path
-        if FileManager.default.fileExists(atPath: path) {
-            Process.launchedProcess(launchPath: "/usr/bin/open", arguments: ["-R", path])
-        } else {
-            let parent = url.deletingLastPathComponent().path
-            if FileManager.default.fileExists(atPath: parent) {
-                Process.launchedProcess(launchPath: "/usr/bin/open", arguments: [parent])
-            }
-        }
-    }
+    /// Reveal a file path (image/attachment) in Finder on click, or open a web
+    /// address in the browser.
+    var revealInFinder: (URL) -> Void = { ConversationLink($0)?.open() }
 }
 
 /// Draws one block type as an NSView. Implement per type and register in the registry.

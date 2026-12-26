@@ -123,7 +123,7 @@ final class AnswerBodyView: OverviewRow {
         markdown?.removeFromSuperview()
         markdown = nil
         guard let text else { return }
-        let view = ConversationMarkdownView(markdown: text, onRevealFile: Self.open)
+        let view = ConversationMarkdownView(markdown: text, onRevealFile: { ConversationLink($0)?.open() })
         host.addSubview(view)
         let width = view.widthAnchor.constraint(equalToConstant: 100)
         NSLayoutConstraint.activate([
@@ -144,14 +144,6 @@ final class AnswerBodyView: OverviewRow {
             OverviewRowStyle.text("• \($0.title)", font: OverviewRowStyle.bodyFont, color: .labelColor)
         }
         return OverviewTextRow([caption] + titles, leading: 0)
-    }
-
-    private static func open(_ url: URL) {
-        if url.scheme?.hasPrefix("http") == true {
-            NSWorkspace.shared.open(url)
-        } else if url.isFileURL, FileManager.default.fileExists(atPath: url.path) {
-            NSWorkspace.shared.activateFileViewerSelecting([url])
-        }
     }
 
     override func layout() {
