@@ -84,6 +84,18 @@ struct FloatingSessionsPrefs: Codable, Equatable, Sendable {
         }
     }
 
+    /// Whose sessions are listed. Never empty.
+    private(set) var providers: [ProviderKind] = [.claudeCode]
+
+    /// Whether an agent's sessions are listed. The last one stays on.
+    subscript(provider: ProviderKind) -> Bool {
+        get { providers.contains(provider) }
+        set {
+            let shown = ProviderKind.allCases.filter { $0 == provider ? newValue : providers.contains($0) }
+            if !shown.isEmpty { providers = shown }
+        }
+    }
+
     private var sizes: [String: Size] = [:]
 
     subscript(pane: Pane) -> Size {
@@ -112,5 +124,8 @@ struct FloatingSessionsPrefs: Codable, Equatable, Sendable {
         showsHiddenLine = (try? values.decode(Bool.self, forKey: .showsHiddenLine)) ?? defaults.showsHiddenLine
         let saved = (try? values.decode([Field].self, forKey: .fields)) ?? []
         fields = saved.isEmpty ? defaults.fields : Field.allCases.filter(saved.contains)
+        let savedProviders = (try? values.decode([String].self, forKey: .providers)) ?? []
+        let known = ProviderKind.allCases.filter { savedProviders.contains($0.rawValue) }
+        providers = known.isEmpty ? defaults.providers : known
     }
 }
