@@ -111,9 +111,6 @@ final class AppStateStore: @unchecked Sendable {
     var effectiveProjectsDirectory: URL {
         projectsDirectoryOverride ?? claudeProvider.defaultSourceRoot
     }
-    var codexHomeForSkillCatalog: URL {
-        CodexSessionDiscovery().codexHome.standardizedFileURL
-    }
 
     private let launchDiagnosticsConfig: LaunchDiagnosticsConfig
     private let usageVerificationQueue: DispatchQueue

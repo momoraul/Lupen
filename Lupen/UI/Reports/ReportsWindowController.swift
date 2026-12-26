@@ -13,6 +13,7 @@ final class ReportsWindowController: NSWindowController, NSWindowDelegate {
 
     private let store: AppStateStore
     private let sampleStore: RateLimitSampleStore?
+    private let model = ReportsModel()
 
     init(
         store: AppStateStore,
@@ -42,6 +43,7 @@ final class ReportsWindowController: NSWindowController, NSWindowDelegate {
 
         let root = ReportsView(
             store: store,
+            model: model,
             sampleStore: sampleStore
         ) { [weak self] in
             self?.close()
@@ -58,6 +60,11 @@ final class ReportsWindowController: NSWindowController, NSWindowDelegate {
     required init?(coder: NSCoder) { fatalError() }
 
     func show() {
+        model.isWindowOpen = true
         window?.bringToFront()
+    }
+
+    func windowWillClose(_ notification: Notification) {
+        model.isWindowOpen = false
     }
 }

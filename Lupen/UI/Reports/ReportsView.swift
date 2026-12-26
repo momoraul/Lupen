@@ -3,8 +3,8 @@ import AppKit
 import UniformTypeIdentifiers
 
 /// Cost Reports window. Tabs (Overview / Projects / Skills / Models /
-/// Hours) share a date-range filter. Reads `AppStateStore` via
-/// Observation so rollups recompute when the store changes.
+/// Hours) share a date-range filter. `ReportsModel` reads the rollups again
+/// when the index changes.
 ///
 /// Each tab keeps its own sort state so switching tabs doesn't reset
 /// the user's choice on the others. The Primary model column is
@@ -13,7 +13,8 @@ import UniformTypeIdentifiers
 @MainActor
 struct ReportsView: View {
 
-    @Bindable var store: AppStateStore
+    let store: AppStateStore
+    let model: ReportsModel
     /// Optional so tests and constrained host paths (e.g. opening
     /// Reports before the statusline tap is wired) still work — Hours
     /// just renders an empty 24-bucket strip when nil.
@@ -37,11 +38,8 @@ struct ReportsView: View {
     @State private var customTo: Date = Date()
     /// Whether the date-range popover (presets + custom From/To) is open.
     @State private var showRangePopover: Bool = false
-    /// Bumped on every local-day rollover. Referenced in `body` so the
-    /// view re-evaluates `requestBounds` (and downstream computed rows)
-    /// when the day changes while the window is open — otherwise
-    /// "Today" / "Yesterday" pickers would keep resolving against the
-    /// original open-time date.
+    /// Bumped on every local-day rollover, so that "Today" / "Yesterday" are
+    /// read again when the day changes while the window is open.
     @State private var midnightVersion: Int = 0
 
     // Default cost DESC — mirrors `CostAnalyzer`'s default return order.
@@ -54,64 +52,21 @@ struct ReportsView: View {
     @State private var modelSort: [KeyPathComparator<CostAnalyzer.ModelSummary>] = [
         KeyPathComparator(\.totalCost.totalCostUSD, order: .reverse)
     ]
-    @State private var codexSkillNames: Set<String>?
-    @State private var skillRowsSnapshot: [CostAnalyzer.SkillSummary] = []
-    @State private var skillRowsIsLoading: Bool = false
 
     // MARK: - Derived data
 
-    /// Per-request timestamp bounds for the current date range. `nil`
-    /// means no filter (All time). All Reports aggregators
-    /// (`CostAnalyzer`, `UsageTimelineAnalyzer`) share this so the
-    /// Overview chart, tabs, and footer totals agree on a given range.
-    /// Bounds evaluate against `request.timestamp` (not
-    /// `session.startTime`) so a session that spans midnight contributes
-    /// to whichever day(s) its requests actually fired.
-    private var requestBounds: ClosedRange<Date>? {
-        let range: SessionFilter.DateRange? = dateRange == .custom
-            ? SessionFilter.DateRange.customSpanning(customFrom, customTo)
-            : dateRange.filterCase
-        guard let range else { return nil }
-        let (start, end) = range.resolveBounds()
-        guard start <= end else { return nil }
-        return start...end
-    }
-
-    /// True when the active range is sub-day (Today / Yesterday / Last 24h):
-    /// the chart is forced to hourly bars and the Day/Week/Month picker is
-    /// disabled — bucketing 24 hours into 1–2 daily bars defeats the point.
-    private var rangeIsHourly: Bool {
-        dateRange != .custom && dateRange.granularity == .hour
-    }
-
-    /// Overview-chart granularity. Sub-day ranges force hourly; everything
-    /// else follows the user's Day/Week/Month pick.
-    private var effectiveGranularity: UsageTimelineAnalyzer.Granularity {
-        rangeIsHourly ? .hour : overviewPeriod.granularity
-    }
-
-    /// Zero-fill window for the Overview chart. Custom fills day-by-day
-    /// across the picked span; presets defer to the enum.
-    private var effectiveZeroFillRange: UsageTimelineAnalyzer.DayRange? {
-        guard dateRange == .custom,
-              let bounds = requestBounds else {
-            return dateRange == .custom ? nil : dateRange.zeroFillRange
-        }
-        let cal = Calendar.autoupdatingCurrent
-        return .init(
-            from: cal.startOfDay(for: bounds.lowerBound),
-            to: cal.startOfDay(for: bounds.upperBound)
+    private var query: ReportsQuery {
+        ReportsQuery(
+            index: (store.sqliteConversationSource?.store).map(ObjectIdentifier.init),
+            provider: store.activeProvider, tab: selectedTab, dateRange: dateRange,
+            customFrom: customFrom, customTo: customTo, period: overviewPeriod, day: midnightVersion
         )
     }
 
-    /// Human label for the active range — the picked span for custom.
-    private var effectiveRangeLabel: String {
-        guard dateRange == .custom, let bounds = requestBounds else {
-            return dateRange.title
-        }
-        let formatter = DateFormatter()
-        formatter.dateFormat = "MMM d"
-        return "\(formatter.string(from: bounds.lowerBound)) – \(formatter.string(from: bounds.upperBound))"
+    private struct LoadKey: Equatable {
+        let query: ReportsQuery
+        /// Changes when imports land.
+        let generation: Int
     }
 
     private var activeProvider: ProviderKind {
@@ -122,171 +77,33 @@ struct ReportsView: View {
         activeProvider.descriptor.displayName
     }
 
-    private var activeSessions: [Session] {
-        store.sessions.filter { $0.provider == activeProvider }
-    }
-
-    private var activeSessionIds: Set<String> {
-        Set(activeSessions.map(\.id))
-    }
-
-
     private var activeSampleStore: RateLimitSampleStore? {
         activeProvider == .claudeCode ? sampleStore : nil
     }
 
-    private var codexSkillCatalogTaskID: String {
-        guard activeProvider == .codex else {
-            return "\(ProviderKind.claudeCode.providerID.rawValue):disabled"
-        }
-        let rootsKey = activeCodexProjectSkillRoots
-            .map { $0.standardizedFileURL.path }
-            .sorted()
-            .joined(separator: "\n")
-        return [
-            store.codexHomeForSkillCatalog.standardizedFileURL.path,
-            rootsKey
-        ].joined(separator: "|")
-    }
-
-    private var knownCodexSkillNames: Set<String>? {
-        activeProvider == .codex ? codexSkillNames : nil
-    }
-
-    private var activeCodexProjectSkillRoots: [URL] {
-        guard activeProvider == .codex else { return [] }
-        return CodexSkillCatalog.projectLocalSkillRoots(
-            forProjectPaths: activeSessions.compactMap(\.projectPath)
-        )
-    }
-
-    private var activeTurnsFingerprint: String {
-        // The in-memory turn graphs died with 5.3 — the SQL refresh
-        // generation is the change signal now.
-        String(store.sqliteConversationGeneration)
-    }
-
-    /// Change token for the async skill task's identity. Keyed on the range
-    /// SELECTION, never the resolved bounds: relative ranges resolve against
-    /// a live `Date()`, so a bounds-based fingerprint changed on every
-    /// re-render — the `.task(id:)` kept cancelling/restarting and its
-    /// completion guard (`skillMetricsTaskID == taskID`) never matched, so
-    /// `skillRowsIsLoading` was never cleared (perpetual "Loading" on any
-    /// relative range, e.g. Last 30 days). `midnightVersion` re-keys once a
-    /// day so a rolling window still refreshes while the window stays open.
-    private var requestBoundsFingerprint: String {
-        Self.skillTaskFingerprint(
-            dateRange: dateRange, customFrom: customFrom, customTo: customTo,
-            midnightVersion: midnightVersion
-        )
-    }
-
-    /// Pure — takes no `Date()`, so a fixed selection yields a fixed token no
-    /// matter when it's evaluated. That stability is the whole point (see
-    /// `requestBoundsFingerprint`).
-    nonisolated static func skillTaskFingerprint(
-        dateRange: DateRangeOption, customFrom: Date, customTo: Date, midnightVersion: Int
-    ) -> String {
-        let selection: String
-        switch dateRange {
-        case .custom:
-            selection = "custom:\(customFrom.timeIntervalSinceReferenceDate)-\(customTo.timeIntervalSinceReferenceDate)"
-        default:
-            selection = dateRange.rawValue
-        }
-        return "\(selection)#\(midnightVersion)"
-    }
-
-    private var codexSkillNamesFingerprint: String {
-        guard activeProvider == .codex else { return "disabled" }
-        guard let codexSkillNames else { return "loading" }
-        var hasher = Hasher()
-        for name in codexSkillNames.sorted() {
-            hasher.combine(name)
-        }
-        return String(hasher.finalize())
-    }
-
-    private var skillMetricsTaskID: String {
-        [
-            activeProvider.providerID.rawValue,
-            requestBoundsFingerprint,
-            // SQLite mode: imports (not in-memory turns) change the
-            // answer — key on the driver's refresh generation.
-            store.sqliteConversationSource != nil
-                ? "sqlite:\(store.sqliteConversationGeneration)"
-                : activeTurnsFingerprint,
-            codexSkillNamesFingerprint
-        ].joined(separator: "|")
-    }
-
-    /// SQLite-first reports source (plan 4.4): non-nil routes every tab
-    /// to SQL aggregates — the legacy in-memory inputs are empty shells
-    /// in that mode.
-    private var sqliteReportsStore: ProviderStore? {
-        guard let source = store.sqliteConversationSource else { return nil }
-        // Touch the generation so SwiftUI re-renders (and the skill task
-        // id changes) as background imports land.
-        _ = store.sqliteConversationGeneration
-        return source.store
-    }
-
-    /// Coverage note (4.4): totals are honest-but-partial while the
-    /// background index is still importing sources.
-    private var indexingCoverageNote: String? {
-        guard sqliteReportsStore != nil else { return nil }
-        let progress = store.launchProgress
-        guard progress.phase == .indexing, progress.pendingUnits > 0 else { return nil }
-        let done = min(progress.processedUnits, progress.pendingUnits)
-        return "Indexing \(done)/\(progress.pendingUnits) sessions — totals update as imports land"
-    }
-
-    private var projectRows: [CostAnalyzer.ProjectSummary] {
-        guard let sqlStore = sqliteReportsStore else { return [] }
-        return SQLiteReportsProjection.projectSummaries(
-            store: sqlStore,
-            from: requestBounds?.lowerBound,
-            to: requestBounds?.upperBound
-        ).sorted(using: projectSort)
-    }
-
-    private var skillRows: [CostAnalyzer.SkillSummary] {
-        skillRowsSnapshot.sorted(using: skillSort)
-    }
+    /// Something else was picked than what is on screen.
+    private var isBehind: Bool { model.report?.query != query }
 
     private var skillCommandPrefix: String {
         ReportsSkillMetrics.commandPrefix(for: activeProvider)
     }
 
-    private var modelRows: [CostAnalyzer.ModelSummary] {
-        guard let sqlStore = sqliteReportsStore else { return [] }
-        return SQLiteReportsProjection.modelSummaries(
-            store: sqlStore,
-            from: requestBounds?.lowerBound,
-            to: requestBounds?.upperBound
-        ).sorted(using: modelSort)
-    }
-
-    /// Overview tab data. Zero-filled to the explicit range when set;
-    /// for `allTime` the analyzer infers min/max from observed data.
-    /// "Today" switches to hourly granularity so the user sees an
-    /// intraday breakdown rather than a single daily bar.
-    private var timelineBuckets: [UsageTimelineAnalyzer.DailyUsageBucket] {
-        guard let sqlStore = sqliteReportsStore else { return [] }
-        return SQLiteReportsProjection.timelineBuckets(
-            store: sqlStore,
-            granularity: effectiveGranularity,
-            range: effectiveZeroFillRange
-        )
-    }
-
     // MARK: - Body
 
     var body: some View {
-        // Touching `midnightVersion` here ties the whole body's
-        // re-evaluation to the wall-clock tick so `requestBounds` (which
-        // calls `Date()` at resolve time) picks up the new day.
-        let _ = midnightVersion
+        Group {
+            if model.isWindowOpen {
+                window
+            } else {
+                Color.clear
+            }
+        }
+        // ideal 920×600 fits the Overview cards in one row plus the hero
+        // chart; smaller sizes fall back to a ScrollView.
+        .frame(minWidth: 680, idealWidth: 920, minHeight: 480, idealHeight: 600)
+    }
+
+    private var window: some View {
         VStack(spacing: 0) {
             header
                 .padding(.horizontal, 20)
@@ -294,14 +111,14 @@ struct ReportsView: View {
                 .padding(.bottom, 10)
             Divider()
             content
+                .opacity(isBehind && model.report != nil ? 0.4 : 1)
+                // Most reports are there before this starts.
+                .animation(isBehind ? .easeOut(duration: 0.15).delay(0.2) : nil, value: isBehind)
             Divider()
             footer
                 .padding(.horizontal, 16)
                 .padding(.vertical, 10)
         }
-        // ideal 920×600 fits the Overview cards in one row plus the hero
-        // chart; smaller sizes fall back to a ScrollView.
-        .frame(minWidth: 680, idealWidth: 920, minHeight: 480, idealHeight: 600)
         .onReceive(
             NotificationCenter.default.publisher(for: WallClockCoordinator.wallClockTick)
         ) { note in
@@ -309,63 +126,11 @@ struct ReportsView: View {
                 midnightVersion &+= 1
             }
         }
-        .task(id: codexSkillCatalogTaskID) {
-            await refreshCodexSkillNames(taskID: codexSkillCatalogTaskID)
+        .onChange(
+            of: LoadKey(query: query, generation: store.sqliteConversationGeneration), initial: true
+        ) { _, key in
+            model.load(key.query, from: store.sqliteConversationSource?.store)
         }
-        .task(id: skillMetricsTaskID) {
-            await refreshSkillRows(taskID: skillMetricsTaskID)
-        }
-    }
-
-    private func refreshCodexSkillNames(taskID: String) async {
-        guard activeProvider == .codex else {
-            codexSkillNames = nil
-            return
-        }
-        codexSkillNames = nil
-        let codexHome = store.codexHomeForSkillCatalog.standardizedFileURL
-        let additionalRoots = activeCodexProjectSkillRoots
-        let names = await Task.detached(priority: .utility) {
-            CodexSkillCatalog.currentSkillNames(
-                codexHome: codexHome,
-                additionalRoots: additionalRoots
-            )
-        }.value
-        guard activeProvider == .codex,
-              codexSkillCatalogTaskID == taskID else { return }
-        codexSkillNames = names
-    }
-
-    private func refreshSkillRows(taskID: String) async {
-        if activeProvider == .codex, codexSkillNames == nil {
-            skillRowsIsLoading = true
-            skillRowsSnapshot = []
-            return
-        }
-
-        skillRowsIsLoading = true
-        let bounds = requestBounds
-
-        // SQLite-first: skills were extracted at import (4.4) — one SQL
-        // aggregate replaces the turn walk.
-        if let sqlStore = sqliteReportsStore {
-            let rows = await Task.detached(priority: .utility) {
-                SQLiteReportsProjection.skillSummaries(
-                    store: sqlStore,
-                    from: bounds?.lowerBound,
-                    to: bounds?.upperBound
-                )
-            }.value
-            guard skillMetricsTaskID == taskID else { return }
-            skillRowsSnapshot = rows
-            skillRowsIsLoading = false
-            return
-        }
-
-        // No SQL store installed (5.3: the in-memory graphs are gone)
-        // — nothing to compute.
-        skillRowsSnapshot = []
-        skillRowsIsLoading = false
     }
 
     // MARK: - Header
@@ -375,11 +140,7 @@ struct ReportsView: View {
             Text("\(activeProviderName) Reports")
                 .font(.system(size: 16, weight: .semibold))
 
-            if let note = indexingCoverageNote {
-                Label(note, systemImage: "clock.arrow.2.circlepath")
-                    .font(.system(size: 11))
-                    .foregroundStyle(.secondary)
-            }
+            ReportsCoverageNote(store: store)
 
             HStack(spacing: 12) {
                 Picker("Tab", selection: $selectedTab) {
@@ -413,8 +174,8 @@ struct ReportsView: View {
         .pickerStyle(.segmented)
         .labelsHidden()
         .fixedSize()
-        .disabled(rangeIsHourly)
-        .help(rangeIsHourly
+        .disabled(query.isHourly)
+        .help(query.isHourly
               ? "Hourly view is shown for sub-day ranges"
               : "Bucket the Overview by day, week, or month")
     }
@@ -428,7 +189,7 @@ struct ReportsView: View {
             showRangePopover.toggle()
         } label: {
             HStack(spacing: 5) {
-                Text(effectiveRangeLabel)
+                Text(query.rangeLabel)
                 Image(systemName: "chevron.up.chevron.down")
                     .font(.system(size: 9, weight: .semibold))
                     .foregroundStyle(.secondary)
@@ -472,55 +233,38 @@ struct ReportsView: View {
 
     @ViewBuilder
     private var content: some View {
-        switch selectedTab {
-        case .overview:
-            TimelineOverviewView(
-                buckets: timelineBuckets,
-                rangeLabel: effectiveRangeLabel,
-                granularity: effectiveGranularity
-            )
-        case .projects:
-            projectsTable
-        case .skills:
-            skillsTable
-        case .models:
-            modelsTable
-        case .composition:
-            compositionTab
-        case .hours:
-            hoursTab
+        if let report = model.report {
+            switch report.query.tab {
+            case .overview:
+                TimelineOverviewView(
+                    buckets: report.timeline,
+                    rangeLabel: report.query.rangeLabel,
+                    granularity: report.query.granularity
+                )
+            case .projects:
+                projectsTable(report.projects.sorted(using: projectSort))
+            case .skills:
+                skillsTable(report.skills.sorted(using: skillSort))
+            case .models:
+                modelsTable(report.models.sorted(using: modelSort))
+            case .composition:
+                compositionTab(report)
+            case .hours:
+                hoursTab(report)
+            }
+        } else {
+            ProgressView()
+                .controlSize(.small)
+                .frame(maxWidth: .infinity, maxHeight: .infinity)
         }
     }
 
-    /// Context-composition breakdown for the active range (C-25). One cheap
-    /// SQL read (3 aggregate sums) — computed synchronously like the projects
-    /// / models tabs; the calculator is pure.
-    private var compositionResult: ContextComposition.Result? {
-        guard let sqlStore = sqliteReportsStore else { return nil }
-        guard let aggregate = try? sqlStore.contextCompositionAggregate(
-            from: requestBounds?.lowerBound,
-            to: requestBounds?.upperBound
-        ) else { return nil }
-        return ContextComposition.make(from: aggregate)
-    }
-
-    /// Top cost-driving tool outputs for the active range (C-25). One cheap
-    /// query alongside the composition aggregate.
-    private var compositionTopToolOutputs: [ToolOutputCost] {
-        guard let sqlStore = sqliteReportsStore else { return [] }
-        return (try? sqlStore.topToolOutputs(
-            from: requestBounds?.lowerBound,
-            to: requestBounds?.upperBound,
-            limit: 8
-        )) ?? []
-    }
-
     @ViewBuilder
-    private var compositionTab: some View {
-        if let result = compositionResult, result.hasData {
+    private func compositionTab(_ report: Report) -> some View {
+        if let result = report.composition, result.hasData {
             CompositionView(
                 result: result,
-                topToolOutputs: compositionTopToolOutputs,
+                topToolOutputs: report.topToolOutputs,
                 initialMode: compositionMode,
                 onModeChange: { compositionMode = $0 }
             )
@@ -532,59 +276,37 @@ struct ReportsView: View {
         }
     }
 
-    /// Hours-tab rolling window. Independent of the global date-range
-    /// picker (which targets per-day rollups, not per-hour patterns).
-    /// 7 days is short enough that the user's recent rhythm dominates
-    /// while still gathering enough pairs per hour for stable
-    /// percentiles.
-    private static let hoursWindowDays: Int = 7
-
-    @ViewBuilder
-    private var hoursTab: some View {
+    private func hoursTab(_ report: Report) -> some View {
         let timeZone = TimeZone.current
+        let samples = activeSampleStore?.samples ?? []
+        let costs = report.hourlyCosts.map { ($0.timestamp, $0.costUSD) }
         // Time series for the chart — 168 chronological hour bars
         // ending at the current hour. Empty hours stay blank so the
         // user sees their actual usage rhythm against real time.
         let timeSeriesBuckets = HourlyEfficiencyAggregator.aggregateTimeSeries(
-            samples: activeSampleStore?.samples ?? [],
-            requestsWithCost: requestsWithCostFlat,
+            samples: samples,
+            requestsWithCost: costs,
             now: Date(),
-            windowHours: Self.hoursWindowDays * 24,
+            windowHours: Report.hoursWindowDays * 24,
             timeZone: timeZone
         )
         // Hour-of-day rollup for the anomaly callouts — different
         // question from the chart ("which hour-of-day is tight on
         // average?" vs "when did I work this week?").
         let hourOfDayBuckets = HourlyEfficiencyAggregator.aggregate(
-            samples: activeSampleStore?.samples ?? [],
-            requestsWithCost: requestsWithCostFlat,
+            samples: samples,
+            requestsWithCost: costs,
             now: Date(),
-            windowDays: Self.hoursWindowDays,
+            windowDays: Report.hoursWindowDays,
             timeZone: timeZone
         )
-        let anomalies = HourlyAnomalyDetector.detect(buckets: hourOfDayBuckets)
-        HourlyEfficiencyView(
+        return HourlyEfficiencyView(
             buckets: timeSeriesBuckets,
-            anomalies: anomalies,
+            anomalies: HourlyAnomalyDetector.detect(buckets: hourOfDayBuckets),
             dataSourceLine: hoursDataSourceLine,
             timeZone: timeZone,
-            windowDays: Self.hoursWindowDays
+            windowDays: Report.hoursWindowDays
         )
-    }
-
-    /// Flattens `store.sessions` into `(timestamp, costUSD)` so the
-    /// aggregator doesn't need the full Session/ParsedRequest shape.
-    /// Synthetic models and null costs are filtered out here so the
-    /// math downstream doesn't have to.
-    private var requestsWithCostFlat: [(timestamp: Date, costUSD: Double)] {
-        if let sqlStore = sqliteReportsStore {
-            let windowStart = Calendar.current.date(
-                byAdding: .day, value: -Self.hoursWindowDays, to: Date()
-            )
-            let points = (try? sqlStore.requestCostPoints(from: windowStart, to: nil)) ?? []
-            return points.map { ($0.timestamp, $0.costUSD) }
-        }
-        return []   // 5.3: no SQL store, no data — the graphs are gone
     }
 
     private var hoursDataSourceLine: String {
@@ -603,14 +325,14 @@ struct ReportsView: View {
     }
 
     @ViewBuilder
-    private var projectsTable: some View {
-        if projectRows.isEmpty {
+    private func projectsTable(_ rows: [CostAnalyzer.ProjectSummary]) -> some View {
+        if rows.isEmpty {
             emptyState(
                 title: "No project data",
                 subtitle: "No \(activeProviderName) sessions match the selected date range."
             )
         } else {
-            Table(projectRows, sortOrder: $projectSort) {
+            Table(rows, sortOrder: $projectSort) {
                 TableColumn("Project", value: \.projectLabel) { row in
                     Text(row.projectLabel)
                         .font(.system(size: 12, weight: .medium))
@@ -638,19 +360,14 @@ struct ReportsView: View {
     }
 
     @ViewBuilder
-    private var skillsTable: some View {
-        if skillRowsIsLoading {
-            loadingState(
-                title: "Loading skill report",
-                subtitle: "Aggregating \(activeProviderName) skill usage."
-            )
-        } else if skillRows.isEmpty {
+    private func skillsTable(_ rows: [CostAnalyzer.SkillSummary]) -> some View {
+        if rows.isEmpty {
             emptyState(
                 title: "No skill invocations",
                 subtitle: "No \(activeProviderName) skill commands ran in the selected date range."
             )
         } else {
-            Table(skillRows, sortOrder: $skillSort) {
+            Table(rows, sortOrder: $skillSort) {
                 TableColumn("Skill", value: \.skillName) { row in
                     HStack(spacing: 4) {
                         Text(skillCommandPrefix)
@@ -688,14 +405,14 @@ struct ReportsView: View {
     }
 
     @ViewBuilder
-    private var modelsTable: some View {
-        if modelRows.isEmpty {
+    private func modelsTable(_ rows: [CostAnalyzer.ModelSummary]) -> some View {
+        if rows.isEmpty {
             emptyState(
                 title: "No model usage",
                 subtitle: "No \(activeProviderName) billable requests match the selected date range."
             )
         } else {
-            Table(modelRows, sortOrder: $modelSort) {
+            Table(rows, sortOrder: $modelSort) {
                 TableColumn("Model", value: \.modelName) { row in
                     Text(ModelNameFormatter.short(row.modelName))
                         .font(.system(size: 12, weight: .medium))
@@ -742,7 +459,7 @@ struct ReportsView: View {
                 .foregroundStyle(.secondary)
             Spacer()
             Button("Export CSV…") { exportCurrentTabAsCSV() }
-                .disabled(currentTabIsEmpty)
+                .disabled(isExportDisabled)
             Button("Close") { onDismiss() }
                 .keyboardShortcut(.cancelAction)
         }
@@ -750,44 +467,26 @@ struct ReportsView: View {
 
     /// Footer totals — tab-specific so switching tabs swaps the summary
     /// unit (sessions vs skill invocations vs requests) rather than
-    /// showing the same number three times. All counters respect
-    /// `requestBounds` so the footer agrees with the tabs and Overview;
+    /// showing the same number three times. All counters respect the date
+    /// range so the footer agrees with the tabs and Overview;
     /// e.g. "Today" counts requests/turns/sessions whose requests fired
     /// today even if the session itself started yesterday.
     private var totalsLine: String {
-        let bounds = requestBounds
-        var total: Double = 0
-        var reqCount = 0
-        var sessionCount = 0
-        var turnCount = 0
-        if let sqlStore = sqliteReportsStore {
-            total = (try? sqlStore.totalCostUSD(
-                from: bounds?.lowerBound, to: bounds?.upperBound
-            )) ?? 0
-            if let counts = try? sqlStore.requestActivityCounts(
-                from: bounds?.lowerBound, to: bounds?.upperBound
-            ) {
-                reqCount = counts.requestCount
-                sessionCount = counts.sessionCount
-                turnCount = counts.turnCount
-            }
-        }
-        let scope = dateRange == .allTime ? "all time" : effectiveRangeLabel.lowercased()
-        switch selectedTab {
+        guard let report = model.report, !isBehind else { return "Loading…" }
+        let total = report.totalCostUSD
+        let scope = dateRange == .allTime ? "all time" : query.rangeLabel.lowercased()
+        switch report.query.tab {
         case .overview:
-            return "\(formatUSD(total)) · \(sessionCount) sessions · \(turnCount) turns · \(scope)"
+            return "\(formatUSD(total)) · \(report.sessionCount) sessions · \(report.turnCount) turns · \(scope)"
         case .projects:
-            return "\(formatUSD(total)) across \(sessionCount) sessions · \(scope)"
+            return "\(formatUSD(total)) across \(report.sessionCount) sessions · \(scope)"
         case .skills:
-            if skillRowsIsLoading {
-                return "Loading skill report · \(scope)"
-            }
-            let footer = ReportsSkillMetrics.footerSummary(for: skillRows)
+            let footer = ReportsSkillMetrics.footerSummary(for: report.skills)
             return "\(formatUSD(footer.totalCostUSD)) total · \(footer.invocationCount) skill invocations · \(scope)"
         case .models:
-            return "\(formatUSD(total)) across \(reqCount) requests · \(scope)"
+            return "\(formatUSD(total)) across \(report.requestCount) requests · \(scope)"
         case .composition:
-            guard let result = compositionResult, result.hasData else {
+            guard let result = report.composition, result.hasData else {
                 return "No composition data · \(scope)"
             }
             // Track the visible lens: Cost leads with dollars + the top driver;
@@ -811,13 +510,14 @@ struct ReportsView: View {
         }
     }
 
-    private var currentTabIsEmpty: Bool {
-        switch selectedTab {
-        case .overview: return timelineBuckets.isEmpty
-        case .projects: return projectRows.isEmpty
-        case .skills:   return skillRowsIsLoading || skillRows.isEmpty
-        case .models:   return modelRows.isEmpty
-        case .composition: return compositionResult?.hasData != true
+    private var isExportDisabled: Bool {
+        guard let report = model.report, !isBehind else { return true }
+        switch report.query.tab {
+        case .overview: return report.timeline.isEmpty
+        case .projects: return report.projects.isEmpty
+        case .skills:   return report.skills.isEmpty
+        case .models:   return report.models.isEmpty
+        case .composition: return report.composition?.hasData != true
         case .hours:    return (activeSampleStore?.samples.isEmpty ?? true)
         }
     }
@@ -825,18 +525,19 @@ struct ReportsView: View {
     // MARK: - CSV export
 
     private func exportCurrentTabAsCSV() {
+        guard let report = model.report else { return }
         let csv: String
-        switch selectedTab {
+        switch report.query.tab {
         case .overview:
-            csv = ReportsCSVExporter.timelineCSV(timelineBuckets, granularity: effectiveGranularity)
+            csv = ReportsCSVExporter.timelineCSV(report.timeline, granularity: report.query.granularity)
         case .projects:
-            csv = ReportsCSVExporter.projectsCSV(projectRows)
+            csv = ReportsCSVExporter.projectsCSV(report.projects.sorted(using: projectSort))
         case .skills:
-            csv = ReportsCSVExporter.skillsCSV(skillRows, provider: activeProvider)
+            csv = ReportsCSVExporter.skillsCSV(report.skills.sorted(using: skillSort), provider: activeProvider)
         case .models:
-            csv = ReportsCSVExporter.modelsCSV(modelRows)
+            csv = ReportsCSVExporter.modelsCSV(report.models.sorted(using: modelSort))
         case .composition:
-            csv = compositionCSV(compositionResult)
+            csv = compositionCSV(report.composition)
         case .hours:
             // CSV export for Hours not implemented; button disabled.
             csv = ""
@@ -917,22 +618,6 @@ struct ReportsView: View {
         .padding()
     }
 
-    @ViewBuilder
-    private func loadingState(title: String, subtitle: String) -> some View {
-        VStack(spacing: 10) {
-            ProgressView()
-                .controlSize(.small)
-            Text(title)
-                .font(.system(size: 13, weight: .medium))
-            Text(subtitle)
-                .font(.system(size: 11))
-                .foregroundStyle(.secondary)
-        }
-        .frame(maxWidth: .infinity, maxHeight: .infinity)
-        .multilineTextAlignment(.center)
-        .padding()
-    }
-
     /// Scales precision to magnitude: sub-dollar amounts keep extra
     /// decimals so `$0.007` doesn't round to `$0.01` (material for
     /// skill-call averages); dollar-plus amounts round to cents.
@@ -996,7 +681,7 @@ struct ReportsView: View {
             }
         }
         /// `.custom` returns nil — its bounds come from the view's From/To
-        /// pickers (`ReportsView.requestBounds`), not a preset rule.
+        /// pickers (`ReportsQuery.bounds`), not a preset rule.
         var filterCase: SessionFilter.DateRange? {
             switch self {
             case .allTime: return nil
@@ -1068,10 +753,30 @@ struct ReportsView: View {
                 return .init(from: start, to: end)
             case .custom:
                 // Bounds depend on the user's From/To pickers, which the
-                // enum can't see — `ReportsView.effectiveZeroFillRange`
+                // enum can't see — `ReportsQuery.zeroFillRange`
                 // supplies them.
                 return nil
             }
+        }
+    }
+}
+
+/// Coverage note (4.4): totals are honest-but-partial while the
+/// background index is still importing sources. Its own view because the
+/// progress changes many times a second.
+private struct ReportsCoverageNote: View {
+    let store: AppStateStore
+
+    var body: some View {
+        let progress = store.launchProgress
+        if store.sqliteConversationSource != nil, progress.phase == .indexing, progress.pendingUnits > 0 {
+            let done = min(progress.processedUnits, progress.pendingUnits)
+            Label(
+                "Indexing \(done)/\(progress.pendingUnits) sessions — totals update as imports land",
+                systemImage: "clock.arrow.2.circlepath"
+            )
+            .font(.system(size: 11))
+            .foregroundStyle(.secondary)
         }
     }
 }
