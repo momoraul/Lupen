@@ -79,7 +79,8 @@ Important entry shapes:
 | `response_item` + `function_call_output` | tool result step |
 | `event_msg` + `patch_apply_end` | edit result step |
 | `event_msg` + `token_count` | usage event attached to the current turn |
-| `turn_aborted` / `task_complete` | turn terminator |
+| `task_complete` | ends the turn; a stop step when no reply did |
+| `turn_aborted` | ends the turn with an interruption step; the only sign that a turn was interrupted |
 
 Tool display names are normalized into Lupen's existing vocabulary:
 

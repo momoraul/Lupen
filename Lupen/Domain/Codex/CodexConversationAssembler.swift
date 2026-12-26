@@ -312,11 +312,15 @@ enum CodexConversationAssembler {
             if isTurnTerminator(entry, payload) {
                 guard let currentTurnKey,
                       let draftIndex = draftIndexByKey[currentTurnKey],
-                      !drafts[draftIndex].steps.isEmpty,
-                      drafts[draftIndex].steps.last?.kind.endsTurn != true else {
+                      let last = drafts[draftIndex].steps.last?.kind,
+                      last != .stop, last != .interruption else {
                     continue
                 }
-                appendStep(kind: .stop, stopReason: payload.type ?? entry.type, line: line)
+                if (payload.type ?? entry.type) == "turn_aborted" {
+                    appendStep(kind: .interruption, line: line)
+                } else if last != .reply {
+                    appendStep(kind: .stop, stopReason: payload.type ?? entry.type, line: line)
+                }
             }
         }
 
@@ -337,9 +341,8 @@ enum CodexConversationAssembler {
                 return lhs.key < rhs.key
             }
 
-        return orderedDrafts.enumerated().map { index, draft in
-            let interrupted = !draft.isComplete && index < orderedDrafts.count - 1
-            return Turn(
+        return orderedDrafts.map { draft in
+            Turn(
                 id: draft.rootStepUuid ?? "\(metadata.scopedId):turn:\(draft.key)",
                 sessionId: metadata.scopedId,
                 steps: resolveAttachments(
@@ -349,7 +352,7 @@ enum CodexConversationAssembler {
                     },
                     cwd: metadata.cwd
                 ),
-                isInterrupted: interrupted
+                isInterrupted: draft.steps.contains { $0.kind == .interruption }
             )
         }
     }
@@ -435,7 +438,8 @@ private extension CodexConversationAssembler {
         }
 
         var isComplete: Bool {
-            steps.last?.kind.endsTurn == true
+            guard let last = steps.last?.kind else { return false }
+            return last.endsTurn || last == .interruption
         }
     }
 
@@ -634,6 +638,7 @@ private extension CodexConversationAssembler {
               payload.type == "user_message",
               let currentTurnKey,
               let draftIndex = draftIndexByKey[currentTurnKey],
+              !drafts[draftIndex].isComplete,
               let lastPrompt = drafts[draftIndex].steps.last(where: { $0.kind == .prompt }) else {
             return false
         }
