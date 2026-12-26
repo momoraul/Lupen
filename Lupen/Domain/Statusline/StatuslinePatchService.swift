@@ -89,7 +89,14 @@ struct StatuslinePatchService: Sendable {
             } else {
                 bytesToBackup = Data("{}".utf8)
             }
-            try bytesToBackup.write(to: backupURL, options: .atomic)
+            // Settings can hold secrets, so the copy is no more readable.
+            let permissions = try? FileManager.default
+                .attributesOfItem(atPath: settingsFileURL.path)[.posixPermissions]
+            guard FileManager.default.createFile(
+                atPath: backupURL.path,
+                contents: bytesToBackup,
+                attributes: permissions.map { [.posixPermissions: $0] }
+            ) else { throw ConnectError.backupWriteFailed }
         } catch {
             throw ConnectError.backupWriteFailed
         }
@@ -185,12 +192,12 @@ struct StatuslinePatchService: Sendable {
                 if let backup, NSDictionary(dictionary: reverted).isEqual(to: backup.json) {
                     // Nothing else changed since, so the user gets their own
                     // formatting back.
-                    try backup.data.write(to: claudeSettingsURL, options: .atomic)
+                    try backup.data.write(to: settingsFileURL, options: .atomic)
                 } else {
                     try writeJSON(reverted)
                 }
             } else if let backup {
-                try backup.data.write(to: claudeSettingsURL, options: .atomic)
+                try backup.data.write(to: settingsFileURL, options: .atomic)
             }
         } catch {
             throw DisconnectError.settingsRestoreFailed
@@ -302,12 +309,16 @@ struct StatuslinePatchService: Sendable {
             as? [String: Any]
     }
 
+    /// Where the bytes go. An atomic write to a symlink, which is how dotfiles
+    /// repositories keep this file, would leave a plain file in its place.
+    private var settingsFileURL: URL { claudeSettingsURL.resolvingSymlinksInPath() }
+
     private func writeJSON(_ json: [String: Any]) throws {
         let data = try JSONSerialization.data(
             withJSONObject: json,
             options: [.prettyPrinted, .sortedKeys]
         )
-        try data.write(to: claudeSettingsURL, options: .atomic)
+        try data.write(to: settingsFileURL, options: .atomic)
     }
 
     /// Build a unique backup URL next to `claudeSettingsURL`. The
