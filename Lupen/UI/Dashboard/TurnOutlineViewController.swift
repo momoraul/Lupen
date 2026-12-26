@@ -4362,16 +4362,22 @@ final class TurnOutlineViewController: NSViewController, NSOutlineViewDataSource
     func revealTurn(id turnId: String, sessionId: String) {
         if currentSessionId != sessionId { showSession(sessionId: sessionId) }
         if showsMatchesOnly { setShowsMatchesOnly(false) }
-        guard let node = turnNodes["\(sessionId):\(turnId)"] else { return }
+        if selectTurnRow(id: turnId, sessionId: sessionId) {
+            view.window?.makeFirstResponder(outlineView)
+        }
+    }
+
+    private func selectTurnRow(id turnId: String, sessionId: String) -> Bool {
+        guard let node = turnNodes["\(sessionId):\(turnId)"] else { return false }
         let row = outlineView.row(forItem: node)
-        guard row >= 0 else { return }
+        guard row >= 0 else { return false }
         isProgrammaticSelectionChange = true
         outlineView.selectRowIndexes(IndexSet(integer: row), byExtendingSelection: false)
         isProgrammaticSelectionChange = false
         selectedIdentityKeyBySessionId[sessionId] = node.identityKey
         outlineView.scrollRowToVisible(row)
         notifySelection(for: node)
-        view.window?.makeFirstResponder(outlineView)
+        return true
     }
 
     private func scrollToCurrentMatch() {
@@ -4380,16 +4386,7 @@ final class TurnOutlineViewController: NSViewController, NSOutlineViewDataSource
         let turnIndex = matchedTurnIndices[idx]
         let displayed = visibleTurns
         guard turnIndex < displayed.count else { return }
-        let turn = displayed[turnIndex]
-        let key = "\(turn.sessionId):\(turn.id)"
-        guard let node = turnNodes[key] else { return }
-        let row = outlineView.row(forItem: node)
-        guard row >= 0 else { return }
-        isProgrammaticSelectionChange = true
-        outlineView.selectRowIndexes(IndexSet(integer: row), byExtendingSelection: false)
-        isProgrammaticSelectionChange = false
-        outlineView.scrollRowToVisible(row)
-        onTurnSelected?(turn, displayCost(for: turn), displayTokens(for: turn))
+        _ = selectTurnRow(id: displayed[turnIndex].id, sessionId: displayed[turnIndex].sessionId)
     }
 
     /// Re-render the Conversation (prompt) column for all visible
