@@ -142,7 +142,7 @@ struct StatuslinePatchService: Sendable {
         }
 
         do {
-            try writeJSON(patched, to: claudeSettingsURL)
+            try writeJSON(patched)
         } catch {
             throw ConnectError.settingsWriteFailed
         }
@@ -161,29 +161,14 @@ struct StatuslinePatchService: Sendable {
     /// effort — failures are silent. Called automatically at the tail
     /// of every successful connect.
     private func pruneOldBackups(keeping keepCount: Int) {
-        let parent = claudeSettingsURL.deletingLastPathComponent()
-        let prefix = "settings.json.lupen-backup-"
-        guard let entries = try? FileManager.default.contentsOfDirectory(
-            at: parent,
-            includingPropertiesForKeys: [.contentModificationDateKey]
-        ) else { return }
-        let ours = entries.filter { $0.lastPathComponent.hasPrefix(prefix) }
-        guard ours.count > keepCount else { return }
-        // Sort newest → oldest, then drop everything after `keepCount`.
-        let sorted = ours.sorted { (a, b) in
-            let da = (try? a.resourceValues(forKeys: [.contentModificationDateKey])
-                      .contentModificationDate) ?? .distantPast
-            let db = (try? b.resourceValues(forKeys: [.contentModificationDateKey])
-                      .contentModificationDate) ?? .distantPast
-            return da > db
-        }
-        for url in sorted.dropFirst(keepCount) {
+        for url in backupsNewestFirst().dropFirst(keepCount) {
             try? FileManager.default.removeItem(at: url)
         }
     }
 
-    /// Reverts a Connect. Restores `settings.json` from the named backup
-    /// (if it still exists) and removes the wrapper script. Doesn't touch
+    /// Reverts a Connect: puts the statusline from before it back and removes
+    /// the wrapper script. Everything else in `settings.json` stays as it is
+    /// now, since the backup is as old as the Connect. Doesn't touch
     /// `~/.claude/lupen/ratelimit-samples.jsonl` — sample retention is
     /// the caller's choice (Disconnect alert offers it as a separate
     /// checkbox).
@@ -193,57 +178,47 @@ struct StatuslinePatchService: Sendable {
     }
 
     func disconnect(restoringFrom backupURL: URL? = nil) throws {
-        // If a specific backup is named, prefer it; otherwise look for
-        // the most-recent backup we wrote.
-        let chosen: URL? = backupURL ?? mostRecentBackup()
-        guard let backup = chosen,
-              FileManager.default.fileExists(atPath: backup.path)
-        else {
-            // Fall back to a programmatic strip — remove our wrapper
-            // path from statusLine.command and LUPEN_NEXT_STATUSLINE
-            // from env. Better than telling the user "your backup is
-            // gone, you're on your own".
-            try removeOurFootprintFromSettings()
-            removeWrapperIfPresent()
-            return
-        }
-
+        let backup = backupFromBeforeConnect(preferring: backupURL)
         do {
-            let bytes = try Data(contentsOf: backup)
-            try bytes.write(to: claudeSettingsURL, options: .atomic)
+            if let current = readJSON() {
+                let reverted = Self.reverting(current, to: backup?.json, wrapperPath: wrapperScriptURL.path)
+                if let backup, NSDictionary(dictionary: reverted).isEqual(to: backup.json) {
+                    // Nothing else changed since, so the user gets their own
+                    // formatting back.
+                    try backup.data.write(to: claudeSettingsURL, options: .atomic)
+                } else {
+                    try writeJSON(reverted)
+                }
+            } else if let backup {
+                try backup.data.write(to: claudeSettingsURL, options: .atomic)
+            }
         } catch {
             throw DisconnectError.settingsRestoreFailed
         }
         removeWrapperIfPresent()
     }
 
+    /// `current` with Lupen's part taken out. A statusline the user has since
+    /// set themselves is theirs and stays.
+    private static func reverting(
+        _ current: [String: Any],
+        to original: [String: Any]?,
+        wrapperPath: String
+    ) -> [String: Any] {
+        var json = current
+        if (json["statusLine"] as? [String: Any])?["command"] as? String == wrapperPath {
+            json["statusLine"] = original?["statusLine"]
+        }
+        if var env = json["env"] as? [String: Any], env.removeValue(forKey: "LUPEN_NEXT_STATUSLINE") != nil {
+            json["env"] = env.isEmpty && original?["env"] == nil ? nil : env
+        }
+        return json
+    }
+
     private func removeWrapperIfPresent() {
         if FileManager.default.fileExists(atPath: wrapperScriptURL.path) {
             try? FileManager.default.removeItem(at: wrapperScriptURL)
         }
-    }
-
-    private func removeOurFootprintFromSettings() throws {
-        guard var json = readJSON() else { return }
-        if var statusLine = json["statusLine"] as? [String: Any],
-           let cmd = statusLine["command"] as? String,
-           cmd == wrapperScriptURL.path {
-            statusLine.removeValue(forKey: "command")
-            if statusLine.isEmpty {
-                json.removeValue(forKey: "statusLine")
-            } else {
-                json["statusLine"] = statusLine
-            }
-        }
-        if var env = json["env"] as? [String: Any] {
-            env.removeValue(forKey: "LUPEN_NEXT_STATUSLINE")
-            if env.isEmpty {
-                json.removeValue(forKey: "env")
-            } else {
-                json["env"] = env
-            }
-        }
-        try writeJSON(json, to: claudeSettingsURL)
     }
 
     // MARK: - Inspection (used by health checker)
@@ -327,12 +302,12 @@ struct StatuslinePatchService: Sendable {
             as? [String: Any]
     }
 
-    private func writeJSON(_ json: [String: Any], to url: URL) throws {
+    private func writeJSON(_ json: [String: Any]) throws {
         let data = try JSONSerialization.data(
             withJSONObject: json,
             options: [.prettyPrinted, .sortedKeys]
         )
-        try data.write(to: url, options: .atomic)
+        try data.write(to: claudeSettingsURL, options: .atomic)
     }
 
     /// Build a unique backup URL next to `claudeSettingsURL`. The
@@ -351,46 +326,30 @@ struct StatuslinePatchService: Sendable {
             .appendingPathComponent("settings.json.lupen-backup-\(stamp)-\(suffix)")
     }
 
-    private func mostRecentBackup() -> URL? {
-        let parent = claudeSettingsURL.deletingLastPathComponent()
-        let prefix = "settings.json.lupen-backup-"
-        guard let entries = try? FileManager.default.contentsOfDirectory(
-            at: parent,
-            includingPropertiesForKeys: [.contentModificationDateKey]
-        ) else { return nil }
-        // Filter out backups that already contain *our* footprint —
-        // i.e. an old backup whose `statusLine.command` is the wrapper.
-        // Restoring from one of those would leave the user pointed at
-        // a wrapper script we're about to delete (broken statusline).
-        // Prefer pre-Lupen backups; fall back to any backup if none
-        // qualify (the user can Reconnect to recover, which is still
-        // less destructive than no restore at all).
-        let prefiltered = entries
-            .filter { $0.lastPathComponent.hasPrefix(prefix) }
-        let preLupen = prefiltered.filter { url in
-            !backupContainsOurWrapper(url)
+    /// The newest settings from before Lupen was connected. Reconfiguring
+    /// connects again, so even the backup the caller names may already hold
+    /// the wrapper that is about to go.
+    private func backupFromBeforeConnect(preferring named: URL?) -> (data: Data, json: [String: Any])? {
+        for url in [named].compactMap({ $0 }) + backupsNewestFirst() {
+            guard let data = try? Data(contentsOf: url),
+                  let json = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
+                  (json["statusLine"] as? [String: Any])?["command"] as? String != wrapperScriptURL.path
+            else { continue }
+            return (data, json)
         }
-        let pool = preLupen.isEmpty ? prefiltered : preLupen
-        return pool.max(by: { (a, b) in
-            let da = (try? a.resourceValues(forKeys: [.contentModificationDateKey])
-                      .contentModificationDate) ?? .distantPast
-            let db = (try? b.resourceValues(forKeys: [.contentModificationDateKey])
-                      .contentModificationDate) ?? .distantPast
-            return da < db
-        })
+        return nil
     }
 
-    /// Returns true if the backup's JSON has `statusLine.command`
-    /// pointing at our wrapper script — meaning the backup was taken
-    /// *after* a previous Connect, not before. Restoring from such a
-    /// backup leaves the user statusline pointing at a wrapper we're
-    /// about to delete.
-    private func backupContainsOurWrapper(_ url: URL) -> Bool {
-        guard let data = try? Data(contentsOf: url),
-              let json = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
-              let statusLine = json["statusLine"] as? [String: Any],
-              let cmd = statusLine["command"] as? String
-        else { return false }
-        return cmd == wrapperScriptURL.path
+    private func backupsNewestFirst() -> [URL] {
+        guard let entries = try? FileManager.default.contentsOfDirectory(
+            at: claudeSettingsURL.deletingLastPathComponent(),
+            includingPropertiesForKeys: [.contentModificationDateKey]
+        ) else { return [] }
+        func modified(_ url: URL) -> Date {
+            (try? url.resourceValues(forKeys: [.contentModificationDateKey]).contentModificationDate) ?? .distantPast
+        }
+        return entries
+            .filter { $0.lastPathComponent.hasPrefix("settings.json.lupen-backup-") }
+            .sorted { modified($0) > modified($1) }
     }
 }
