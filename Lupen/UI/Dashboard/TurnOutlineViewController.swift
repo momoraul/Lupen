@@ -2153,7 +2153,7 @@ final class TurnOutlineViewController: NSViewController, NSOutlineViewDataSource
             // would surface implausible price/token ratios). Reporting
             // continues to use bare `aggregateTokens`.
             let agg = displayTokens(for: turn)
-            cell.textField?.stringValue = CompactNumber.compact(agg.inputTokens + agg.outputTokens)
+            cell.textField?.stringValue = CompactNumber.compact(agg.effectiveTokens)
             // Regular, not semibold (6.9): with Tokens AND Cost both
             // semibold the numeric block read as one flat slab of
             // emphasis. Cost keeps the weight — it's the column the
@@ -2418,7 +2418,7 @@ final class TurnOutlineViewController: NSViewController, NSOutlineViewDataSource
         case .tokens:
             let cell = makeOrReuseTextCell(id: NSUserInterfaceItemIdentifier("StepCell_tokens"))
             if let t = step.tokens {
-                cell.textField?.stringValue = CompactNumber.compact(t.inputTokens + t.outputTokens)
+                cell.textField?.stringValue = CompactNumber.compact(t.effectiveTokens)
                 cell.textField?.textColor = .secondaryLabelColor
             } else {
                 cell.textField?.stringValue = CostFormatter.emDash
@@ -2567,7 +2567,7 @@ final class TurnOutlineViewController: NSViewController, NSOutlineViewDataSource
             // Mirrors the Cost cell rollup — `/wiki-ingest` 6× sub-agent
             // dispatch should surface its tokens on the skill header.
             let agg = displayTokens(for: group)
-            cell.textField?.stringValue = "Σ \(CompactNumber.compact(agg.inputTokens + agg.outputTokens))"
+            cell.textField?.stringValue = "Σ \(CompactNumber.compact(agg.effectiveTokens))"
             cell.textField?.font = .monospacedDigitSystemFont(ofSize: 11, weight: .bold)
             cell.textField?.textColor = .systemCyan
             return cell
@@ -2737,7 +2737,7 @@ final class TurnOutlineViewController: NSViewController, NSOutlineViewDataSource
             // STUB under SQLite-first — reading it directly rendered
             // every sub-agent container as "Σ 0".
             let agg = displayTokens(for: turn)
-            cell.textField?.stringValue = "Σ \(CompactNumber.compact(agg.inputTokens + agg.outputTokens))"
+            cell.textField?.stringValue = "Σ \(CompactNumber.compact(agg.effectiveTokens))"
             cell.textField?.font = .monospacedDigitSystemFont(ofSize: 11, weight: .bold)
             cell.textField?.textColor = .systemCyan
             return cell

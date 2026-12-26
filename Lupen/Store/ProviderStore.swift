@@ -1054,7 +1054,7 @@ extension ProviderStore: ReportsRepository {
                     SELECT \(Self.bucketExpr("timestamp", hourly: hourly)) AS bucket_key,
                            COALESCE(SUM(COALESCE(final_cost_usd, provisional_cost_usd, 0)), 0) AS cost_usd,
                            COUNT(*) AS request_count,
-                           COALESCE(SUM(input_tokens + output_tokens
+                           COALESCE(SUM(input_tokens + output_tokens + reasoning_output_tokens
                                + cache_creation_input_tokens + cache_read_input_tokens), 0) AS token_count
                     FROM requests
                     WHERE model IS NOT NULL AND model != '<synthetic>'

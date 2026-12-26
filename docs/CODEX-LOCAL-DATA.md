@@ -164,20 +164,21 @@ Codex token events may provide:
 Lupen uses `last_token_usage` when available. When only cumulative totals are
 present, it computes a delta from the previous cumulative event.
 
-OpenAI-style cached input is inclusive: `input_tokens` includes
-`cached_input_tokens`. Lupen normalizes this into its provider-neutral token
-model:
+OpenAI-style totals are inclusive: `input_tokens` includes
+`cached_input_tokens`, and `output_tokens` includes `reasoning_output_tokens`
+(`total_tokens` is `input_tokens + output_tokens`). Lupen normalizes this into
+its provider-neutral token model:
 
 ```text
 fresh input       = max(0, input_tokens - cached_input_tokens)
 cache read input  = cached_input_tokens
-output            = output_tokens
+output            = max(0, output_tokens - reasoning_output_tokens)
 reasoning output  = reasoning_output_tokens
 cache creation    = 0
 ```
 
-Reasoning output is kept as a separate token count and folded into output cost
-for pricing.
+Reasoning output is kept as a separate token count. Token totals and the output
+cost add the two together again.
 
 ## Deduplication And Forks
 

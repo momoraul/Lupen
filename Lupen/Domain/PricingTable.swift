@@ -146,8 +146,8 @@ enum PricingTable {
     /// the old version, so two kinds of entry go in without one: rates that
     /// match what the fallback already charged (Opus 5.6, Sonnet 5.6), and a
     /// model that had no cost at all (GPT-6.3 Astra), whose sessions
-    /// `sessionIdsWithStaleCosts` finds on its own. When only a few models
-    /// changed, `revisedModels` keeps the other sessions out of it.
+    /// `sessionIdsWithStaleCosts` finds on its own. When only the Codex
+    /// rows changed, `codexVersion` keeps the Claude sessions out of it.
     /// v2: claude-fable-5 + claude-opus-4-8 entries; fable tier fallback
     ///     (fable requests had been $0/unavailable — no tier prefix matched).
     /// v3: gpt-5.6 family (sol/terra/luna), flat rate with no long-context
@@ -174,25 +174,20 @@ enum PricingTable {
     ///     entries said did not exist.
     static let version = 6
 
-    /// Models that changed after `version`, and the revision their rows carry
-    /// instead. The next `version` has to pass the numbers here, and then the
-    /// list can go.
-    ///
+    /// The revision of the Codex rows, which changed after `version` while
+    /// every Claude row was still right. The next `version` has to pass this
+    /// number, and then it can go.
     /// v7: the over-272K rate counts per request, as OpenAI publishes it for
     ///     GPT-5.6 and GPT-6. One long request had been putting every other
     ///     request of its model in the session on the long rate as well.
-    private static let revisedModels: [String: Int] = Dictionary(
-        uniqueKeysWithValues: [
-            "gpt-5.6-sol", "gpt-5.6-terra", "gpt-5.6-luna",
-            "gpt-6-astra", "gpt-6-astra-law", "gpt-6-rosalind", "gpt-6-cyber", "gpt-6-sol", "gpt-6-luna",
-            "gpt-6.1-sol", "gpt-6.1-terra",
-            "gpt-6.2-astra", "gpt-6.2-astra-law", "gpt-6.2-sol"
-        ].map { ($0, 7) }
-    )
+    ///     Reasoning had been counted twice, as reasoning and inside the
+    ///     output, in the cost and in every token total.
+    private static let codexVersion = 7
 
     /// The revision a row of this model is up to date with.
     static func version(for model: String?) -> Int {
-        max(version, model.flatMap { revisedModels[$0] } ?? version)
+        guard let model, !model.hasPrefix("claude-"), !isSyntheticModel(model) else { return version }
+        return max(version, codexVersion)
     }
 
     // Logging routed through `LoggerService.shared.logFromAnyThread`

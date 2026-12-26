@@ -32,7 +32,7 @@ enum TurnModelSummary {
 
     /// Resolve a Turn's model display. Pure; safe to call per-cell.
     static func resolve(for turn: Turn) -> Resolved {
-        // Accumulate `(inputTokens + outputTokens)` per model. Input
+        // Accumulate `effectiveTokens` (input + output) per model. Input
         // alone would starve streaming cases where the reply is huge
         // and the prompt small; output alone would starve long-context
         // read-heavy workloads. The sum is the honest proxy for "this
@@ -43,9 +43,7 @@ enum TurnModelSummary {
             guard let model = step.model, !model.isEmpty,
                   !PricingTable.isSyntheticModel(model)
             else { continue }
-            let weight = (step.tokens?.inputTokens ?? 0)
-                + (step.tokens?.outputTokens ?? 0)
-            tokensByModel[model, default: 0] += weight
+            tokensByModel[model, default: 0] += step.tokens?.effectiveTokens ?? 0
             if orderByModel[model] == nil {
                 orderByModel[model] = i
             }
