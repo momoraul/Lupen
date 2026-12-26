@@ -63,7 +63,9 @@ actor RecapReader {
         do {
             try handle.seek(toOffset: progress.offset)
             var pending = Data()
-            while let chunk = try handle.read(upToCount: Self.chunkSize), !chunk.isEmpty {
+            // Without the pool every chunk stays until the whole file is read.
+            while let chunk = try autoreleasepool(invoking: { try handle.read(upToCount: Self.chunkSize) }),
+                  !chunk.isEmpty {
                 guard let lastNewline = chunk.lastIndex(of: Self.newline) else {
                     pending.append(chunk)
                     continue
