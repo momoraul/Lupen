@@ -2143,6 +2143,17 @@ extension ProviderStore: ImportWriting {
         }
     }
 
+    /// Sessions with a Codex rollout that only the index can still show.
+    func compressedRolloutSessionIds() throws -> Set<String> {
+        let rollouts = try database.pool.read { db in
+            try Row.fetchAll(db, sql: """
+                SELECT path, session_raw_id FROM source_files
+                WHERE path LIKE '%/rollout-%' AND session_raw_id IS NOT NULL
+                """)
+        }
+        return Set(rollouts.filter { CodexSessionDiscovery.isCompressed($0["path"]) }.map { $0["session_raw_id"] })
+    }
+
     func upsertSourceFiles(_ sources: [StoreSourceFile]) throws {
         guard !sources.isEmpty else { return }
         try database.pool.write { db in

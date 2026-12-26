@@ -1537,7 +1537,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation {
         The sidebar repopulates as sessions are re-indexed; your provider logs on disk are not modified.
 
         Use this if the numbers look wrong or after a provider format change.
-        """) else { return }
+        """ + RebuildLoss.note(for: sqliteFirstStartups.values.map(\.coordinator.store))) else { return }
 
         for startup in sqliteFirstStartups.values {
             startup.rebuildIndex()

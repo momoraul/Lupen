@@ -144,6 +144,10 @@ final class ManageStore {
         )
     }
 
+    var rebuildLossNote: String {
+        RebuildLoss.note(for: storeProvider(source).map { [$0] } ?? [])
+    }
+
     /// Rebuild the index (original logs untouched) — reuses the existing rebuild path.
     func rebuildCacheIndex() {
         rebuildIndex(source)

@@ -20,6 +20,8 @@ struct CodexImportUnit: Sendable, Equatable {
 
     /// Builds the unit for one identity group from registered sources
     /// (the metadata scanner stamps `session_raw_id` with the group id).
+    /// Compressed rollouts are left out and keep the rows they have: a file
+    /// that cannot be read keeps its unit from ever being complete.
     static func unit(
         forSessionRawId sessionRawId: String,
         codexHome: URL,
@@ -29,7 +31,7 @@ struct CodexImportUnit: Sendable, Equatable {
             sessionRawId: sessionRawId,
             codexHome: codexHome,
             files: sources
-                .filter { $0.sessionRawId == sessionRawId }
+                .filter { $0.sessionRawId == sessionRawId && !CodexSessionDiscovery.isCompressed($0.path) }
                 .map(\.path)
                 .sorted()
                 .map(URL.init(fileURLWithPath:))

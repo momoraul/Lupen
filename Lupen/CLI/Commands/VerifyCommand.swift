@@ -268,6 +268,7 @@ struct CLIVerifyReport {
         case .missingPickedRequestId: return "missingRequestId"
         case .sessionMissingInView: return "missingInView"
         case .sessionMissingInTruth: return "missingInTruth"
+        case .sourceCompressed: return "sourceCompressed"
         case .missingUsageEvent: return "missingUsage"
         case .unknownPricing: return "unknownPricing"
         case .sourceRejected: return "sourceRejected"
@@ -328,7 +329,7 @@ struct CLIVerifyReport {
         }
 
         if !warningOnlyRows.isEmpty {
-            CLIOutput.note("\(warningOnlyRows.count) session(s) with warnings only (unknown pricing / zero-usage) — not counted as drift; open Verify Costs for detail.")
+            CLIOutput.note("\(warningOnlyRows.count) session(s) with warnings only (unknown pricing / zero-usage / compressed logs) — not counted as drift; open Verify Costs for detail.")
         }
         if pendingCount > 0 {
             CLIOutput.note("\(pendingCount) session(s) still importing or being written to — rerun after they settle.")

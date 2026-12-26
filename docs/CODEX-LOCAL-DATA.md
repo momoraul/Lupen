@@ -32,6 +32,13 @@ Lupen accepts a rollout file only when its first line is readable as
 first-line reader is capped at 1 MiB so modern Codex metadata with large system
 prompt fields is accepted while corrupt files without a newline stay bounded.
 
+Codex compresses a rollout that nobody wrote to for a week into
+`rollout-*.jsonl.zst` and removes the `.jsonl`. macOS has no zstd decoder, so
+Lupen does not read that form. A session that was imported before keeps its
+rows; its raw lines are gone, Verify Costs shows it as a warning, and a rebuilt
+index does not have it any more. A session that was compressed before Lupen saw
+it does not appear.
+
 `session_index.jsonl`, when present, is used as a title hint source only. The
 rollout JSONL itself remains authoritative for session visibility, turns,
 usage, and raw payloads because Codex can show sessions that are missing from
