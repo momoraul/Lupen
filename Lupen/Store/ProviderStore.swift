@@ -1102,8 +1102,10 @@ extension ProviderStore: ReportsRepository {
     /// Bridge: distinct (session, turn, request) triples via steps —
     /// requests carry no turn id; steps do. Shared by the skill queries.
     private static let turnRequestBridge = """
-        (SELECT DISTINCT session_id, turn_id, request_id
-           FROM steps WHERE request_id IS NOT NULL) br
+        (SELECT DISTINCT s.session_id, s.turn_id, s.request_id
+           FROM (SELECT DISTINCT session_id, turn_id FROM skills) k
+           CROSS JOIN steps s ON s.session_id = k.session_id AND s.turn_id = k.turn_id
+          WHERE s.request_id IS NOT NULL) br
         """
 
     func skillAggregates(from: Date?, to: Date?) throws -> [StoreSkillAggregate] {
