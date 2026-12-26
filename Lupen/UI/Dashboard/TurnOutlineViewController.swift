@@ -1093,7 +1093,7 @@ final class TurnOutlineViewController: NSViewController, NSOutlineViewDataSource
         // (parse completed slowly but completed), the natural empty /
         // outline branches below run and the next non-stalled state
         // implicitly clears the flag.
-        if isLaunchStalled && launchInProgress {
+        if isLaunchStalled, launchInProgress, !hasSession {
             scrollView.isHidden = true
             emptyStateView.isHidden = false
             setLaunchProgressOverlayHidden(true)
