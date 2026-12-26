@@ -418,6 +418,7 @@ final class TurnOutlineViewController: NSViewController, NSOutlineViewDataSource
     override func viewDidLoad() {
         super.viewDidLoad()
         startObserving()
+        observeLaunchProgress()
         observeWindowClose()
     }
 
@@ -1216,24 +1217,22 @@ final class TurnOutlineViewController: NSViewController, NSOutlineViewDataSource
                 self?.startObserving()
             }
         }
-
-        // Track 2 — launchProgress: overlay visibility only. Kept on a
-        // **separate** Observation track on purpose. Phase A publishes
-        // `launchProgress` ~50 times per second via its throttled
-        // progress updates; if we pulled launchProgress into the main
-        // tracking block above, every one of those would fan out
-        // through `handleStoreUpdate → reloadTurns →
-        // assembler.turns(in:)` on the main queue while the
-        // background parse thread is still mutating the assembler's
-        // internal dictionaries. That's exactly the race that
-        // produced the `-[__NSCFNumber objectForKey:]` crash during
-        // cold-start testing. Keeping launchProgress on its own
-        // track lets the overlay update at full cadence without
-        // ever dragging the assembler into a concurrent-read
-        // position.
-        observeLaunchProgress()
     }
 
+    /// Track 2 — launchProgress: overlay visibility only. Kept on a
+    /// **separate** Observation track on purpose. Phase A publishes
+    /// `launchProgress` ~50 times per second via its throttled
+    /// progress updates; if we pulled launchProgress into the main
+    /// tracking block above, every one of those would fan out
+    /// through `handleStoreUpdate → reloadTurns →
+    /// assembler.turns(in:)` on the main queue while the
+    /// background parse thread is still mutating the assembler's
+    /// internal dictionaries. That's exactly the race that
+    /// produced the `-[__NSCFNumber objectForKey:]` crash during
+    /// cold-start testing. Keeping launchProgress on its own
+    /// track lets the overlay update at full cadence without
+    /// ever dragging the assembler into a concurrent-read
+    /// position.
     private func observeLaunchProgress() {
         withObservationTracking {
             _ = store.launchProgress
