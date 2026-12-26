@@ -211,7 +211,8 @@ protocol ImportWriting: Sendable {
     /// Puts the end of a session in place of what the index has from there
     /// on, in one transaction. False, with nothing written, when one of its
     /// requests is stored for another file of the session as well: which of
-    /// the two counts takes both files to tell.
+    /// the two counts takes both files to tell. False as well when the index
+    /// no longer knows the transcript.
     func replaceTail(_ tail: StoreSessionTail) throws -> Bool
 
     func setSourceParseState(path: String, state: StoreParseState) throws

@@ -1733,6 +1733,11 @@ extension ProviderStore: ImportWriting {
         let sessionId = tail.shell.id
         var isReplaced = false
         try database.pool.writeInTransaction { db in
+            // Rebuilding the index wipes it at any time. What this tail
+            // continues would be missing for good.
+            guard let transcript = tail.parts.first?.source.path, try Bool.fetchOne(
+                db, sql: "SELECT EXISTS (SELECT 1 FROM source_files WHERE path = ?)", arguments: [transcript]
+            ) == true else { return .rollback }
             let sourceIds = try tail.parts.map { try Self.upsertSourceFile($0.source, db: db) }
             for (part, sourceId) in zip(tail.parts, sourceIds) {
                 for request in part.payload.requests where try Bool.fetchOne(
