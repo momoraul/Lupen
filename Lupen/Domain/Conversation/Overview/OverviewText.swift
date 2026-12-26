@@ -99,17 +99,21 @@ enum OverviewText {
     }
 
     static func firstSentence(of answer: String) -> String? {
-        let all = sentences(in: answer)
-        return all.first { $0.count > 12 }
+        firstSentence(of: answer, among: sentences(in: answer))
+    }
+
+    private static func firstSentence(of answer: String, among all: [String]) -> String? {
+        all.first { $0.count > 12 }
             ?? all.first
             ?? strippedLines(of: answer).map { cleanLine($0) }.first { !$0.isEmpty }
     }
 
     /// The first sentences of an answer, as many as can be taken in at once.
     static func opening(of answer: String) -> String? {
-        guard let first = firstSentence(of: answer) else { return nil }
+        let all = sentences(in: answer)
+        guard let first = firstSentence(of: answer, among: all) else { return nil }
         var text = first
-        for sentence in sentences(in: answer).drop(while: { $0 != first }).dropFirst().prefix(2) {
+        for sentence in all.drop(while: { $0 != first }).dropFirst().prefix(2) {
             // A line without a period is an item of a list.
             guard let last = text.last, ".!?)”\"".contains(last), sentence.last.map(".!)”\"".contains) == true,
                   text.count + sentence.count < openingCharacterLimit, !ClosingQuestion.isQuestion(sentence)
