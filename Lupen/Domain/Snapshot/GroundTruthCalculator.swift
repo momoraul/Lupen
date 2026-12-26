@@ -17,6 +17,7 @@ import Foundation
 /// Shared dependencies (not self-reference, just neutral data / layout):
 ///   - `PricingTable.rates(for:)` — Anthropic's official price table.
 ///   - `FileDiscovery` — `~/.claude/projects/` layout rules.
+///   - `JSONLLineReader` — splits a file at its line breaks.
 ///
 /// Intentionally NOT used:
 ///   - `RichEntryDecoder`, `ConversationAssembler`, `Deduplicator`,
@@ -55,82 +56,14 @@ enum GroundTruthCalculator {
         var issues: [GroundTruth.ReportIssue] = []
 
         for url in files {
-            let content: String
-            do {
-                content = try String(contentsOf: url, encoding: .utf8)
-            } catch {
+            if let lines = Self.usageLines(in: url) {
+                usageLines += lines
+            } else {
                 issues.append(GroundTruth.ReportIssue(
                     sessionId: url.deletingPathExtension().lastPathComponent,
                     kind: .sourceRejected(
                         reason: "Unable to read UTF-8 JSONL file '\(url.lastPathComponent)'."
                     )
-                ))
-                continue
-            }
-
-            var lineNumber = 0
-            var sessionIdFromFile: String? = nil  // path-derived fallback
-
-            for rawString in content.split(omittingEmptySubsequences: false, whereSeparator: \.isNewline) {
-                lineNumber += 1
-                if rawString.isEmpty { continue }
-
-                let data = Data(rawString.utf8)
-                guard let raw = try? decoder().decode(RawLine.self, from: data) else { continue }
-
-                // Capture a fallback sessionId from the first line that
-                // has it (some sub-agent shapes omit sessionId on some
-                // lines — if this ever changes we keep working).
-                if sessionIdFromFile == nil, let sid = raw.sessionId {
-                    sessionIdFromFile = sid
-                }
-
-                guard raw.type == "assistant",
-                      let msg = raw.message,
-                      let usage = msg.usage else {
-                    continue
-                }
-
-                let sessionId = raw.sessionId ?? sessionIdFromFile ?? ""
-                let uuid = raw.uuid ?? ""
-                guard !sessionId.isEmpty, !uuid.isEmpty else { continue }
-
-                let inputTokens = usage.input_tokens ?? 0
-                let outputTokens = usage.output_tokens ?? 0
-                let cacheCreation = usage.cache_creation_input_tokens ?? 0
-                let cacheRead = usage.cache_read_input_tokens ?? 0
-                let eph1h = usage.cache_creation?.ephemeral_1h_input_tokens ?? 0
-                let eph5m = usage.cache_creation?.ephemeral_5m_input_tokens ?? 0
-
-                let cost = computeCost(
-                    input: inputTokens,
-                    output: outputTokens,
-                    cacheCreationLegacy: cacheCreation,
-                    cacheCreation1h: eph1h,
-                    cacheCreation5m: eph5m,
-                    cacheRead: cacheRead,
-                    model: msg.model,
-                    speed: usage.speed
-                )
-
-                usageLines.append(GroundTruth.UsageLine(
-                    filePath: url.path,
-                    lineNumber: lineNumber,
-                    sessionId: sessionId,
-                    uuid: uuid,
-                    entryType: raw.type ?? "",
-                    requestId: raw.requestId,
-                    messageId: msg.id,
-                    model: msg.model,
-                    stopReason: msg.stop_reason,
-                    isSidechain: raw.isSidechain ?? false,
-                    inputTokens: inputTokens,
-                    outputTokens: outputTokens,
-                    cacheCreationInputTokens: cacheCreation,
-                    cacheReadInputTokens: cacheRead,
-                    cacheCreationEphemeral1h: eph1h,
-                    cacheCreationEphemeral5m: eph5m,
-                    lineCostUSD: cost
                 ))
             }
         }
@@ -174,6 +107,78 @@ enum GroundTruthCalculator {
             perSession: perSession,
             issues: issues
         )
+    }
+
+    /// nil when the file cannot be read as UTF-8 to its end.
+    private static func usageLines(in url: URL) -> [GroundTruth.UsageLine]? {
+        guard FileManager.default.isReadableFile(atPath: url.path) else { return nil }
+        var usageLines: [GroundTruth.UsageLine] = []
+        var sessionIdFromFile: String? = nil  // path-derived fallback
+        var isUTF8 = true
+
+        JSONLLineReader.streamLineRecords(from: url) { record in
+            guard let raw = try? decoder().decode(RawLine.self, from: record.data) else {
+                isUTF8 = String(data: record.data, encoding: .utf8) != nil
+                return isUTF8
+            }
+
+            // Capture a fallback sessionId from the first line that
+            // has it (some sub-agent shapes omit sessionId on some
+            // lines — if this ever changes we keep working).
+            if sessionIdFromFile == nil, let sid = raw.sessionId {
+                sessionIdFromFile = sid
+            }
+
+            guard raw.type == "assistant",
+                  let msg = raw.message,
+                  let usage = msg.usage else {
+                return true
+            }
+
+            let sessionId = raw.sessionId ?? sessionIdFromFile ?? ""
+            let uuid = raw.uuid ?? ""
+            guard !sessionId.isEmpty, !uuid.isEmpty else { return true }
+
+            let inputTokens = usage.input_tokens ?? 0
+            let outputTokens = usage.output_tokens ?? 0
+            let cacheCreation = usage.cache_creation_input_tokens ?? 0
+            let cacheRead = usage.cache_read_input_tokens ?? 0
+            let eph1h = usage.cache_creation?.ephemeral_1h_input_tokens ?? 0
+            let eph5m = usage.cache_creation?.ephemeral_5m_input_tokens ?? 0
+
+            let cost = computeCost(
+                input: inputTokens,
+                output: outputTokens,
+                cacheCreationLegacy: cacheCreation,
+                cacheCreation1h: eph1h,
+                cacheCreation5m: eph5m,
+                cacheRead: cacheRead,
+                model: msg.model,
+                speed: usage.speed
+            )
+
+            usageLines.append(GroundTruth.UsageLine(
+                filePath: url.path,
+                lineNumber: record.lineOrdinal + 1,
+                sessionId: sessionId,
+                uuid: uuid,
+                entryType: raw.type ?? "",
+                requestId: raw.requestId,
+                messageId: msg.id,
+                model: msg.model,
+                stopReason: msg.stop_reason,
+                isSidechain: raw.isSidechain ?? false,
+                inputTokens: inputTokens,
+                outputTokens: outputTokens,
+                cacheCreationInputTokens: cacheCreation,
+                cacheReadInputTokens: cacheRead,
+                cacheCreationEphemeral1h: eph1h,
+                cacheCreationEphemeral5m: eph5m,
+                lineCostUSD: cost
+            ))
+            return true
+        }
+        return isUTF8 ? usageLines : nil
     }
 
     // MARK: - Aggregate
