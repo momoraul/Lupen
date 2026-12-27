@@ -807,7 +807,11 @@ extension ProviderStore: ReportsRepository {
     func contextCompositionAggregate(
         sessionId: String? = nil, from: Date? = nil, to: Date? = nil
     ) throws -> StoreContextCompositionAggregate {
-        try database.pool.read { db in
+        // Spelled out so that one session is found in its index. With
+        // `? IS NULL OR …` SQLite reads the rows of every session.
+        let inSession = sessionId == nil ? "" : "AND session_id = ?"
+        let arguments = [from, from, to, to] + StatementArguments([sessionId].compactMap(\.self))
+        return try database.pool.read { db in
             let tokenRow = try Row.fetchOne(
                 db,
                 sql: """
@@ -815,10 +819,10 @@ extension ProviderStore: ReportsRepository {
                            COALESCE(SUM(reasoning_output_tokens), 0) AS reasoning_tokens
                     FROM requests
                     WHERE model IS NOT NULL AND model != '<synthetic>'
-                      AND (? IS NULL OR session_id = ?)
                       AND (? IS NULL OR timestamp >= ?) AND (? IS NULL OR timestamp <= ?)
+                      \(inSession)
                     """,
-                arguments: [sessionId, sessionId, from, from, to, to]
+                arguments: arguments
             )
 
             let baselineRow = try Row.fetchOne(
@@ -830,12 +834,12 @@ extension ProviderStore: ReportsRepository {
                         FROM requests
                         WHERE model IS NOT NULL AND model != '<synthetic>'
                           AND is_sidechain = 0
-                          AND (? IS NULL OR session_id = ?)
                           AND (? IS NULL OR timestamp >= ?) AND (? IS NULL OR timestamp <= ?)
+                          \(inSession)
                         GROUP BY session_id
                     )
                     """,
-                arguments: [sessionId, sessionId, from, from, to, to]
+                arguments: arguments
             )
 
             let costRow = try Row.fetchOne(
@@ -846,10 +850,10 @@ extension ProviderStore: ReportsRepository {
                                + agg_cost_cache_5m_usd + agg_cost_cache_read_usd), 0) AS context_cost
                     FROM turns
                     WHERE sidechain_only = 0
-                      AND (? IS NULL OR session_id = ?)
                       AND (? IS NULL OR start_time >= ?) AND (? IS NULL OR start_time <= ?)
+                      \(inSession)
                     """,
-                arguments: [sessionId, sessionId, from, from, to, to]
+                arguments: arguments
             )
 
             let contentRow = try Row.fetchOne(
@@ -858,10 +862,10 @@ extension ProviderStore: ReportsRepository {
                     SELECT
                       \(Self.contentCharsSelectList)
                     FROM steps
-                    WHERE (? IS NULL OR session_id = ?)
-                      AND (? IS NULL OR timestamp >= ?) AND (? IS NULL OR timestamp <= ?)
+                    WHERE (? IS NULL OR timestamp >= ?) AND (? IS NULL OR timestamp <= ?)
+                      \(inSession)
                     """,
-                arguments: [sessionId, sessionId, from, from, to, to]
+                arguments: arguments
             )
 
             // Aggregate SUM queries always yield exactly one row; guard defends
@@ -942,11 +946,13 @@ extension ProviderStore: ReportsRepository {
     func topToolOutputs(
         sessionId: String? = nil, from: Date? = nil, to: Date? = nil, limit: Int = 8
     ) throws -> [ToolOutputCost] {
-        try database.pool.read { db in
+        let inSession = sessionId == nil ? "" : "AND session_id = ?"
+        let session = StatementArguments([sessionId].compactMap(\.self))
+        return try database.pool.read { db in
             // Candidates: main-chain tool results (never sub-agent, whose
             // outputs live in the sub-agent's own context). Pre-filtered by
-            // raw size — the LIMIT is a safety cap well beyond any real
-            // session's tool-result count; the ranker re-ranks by weight.
+            // raw size — past the LIMIT are only the smallest outputs of a
+            // very long session; the ranker re-ranks by weight.
             // `res_uuid` lets us drop the rare duplicate a replayed tool_use_id
             // could produce through the LEFT JOIN.
             var seenResults = Set<String>()
@@ -968,12 +974,12 @@ extension ProviderStore: ReportsRepository {
                     WHERE res.tool_result_chars > 0
                       AND res.agent_id IS NULL
                       AND rt.sidechain_only = 0
-                      AND (? IS NULL OR res.session_id = ?)
                       AND (? IS NULL OR res.timestamp >= ?) AND (? IS NULL OR res.timestamp <= ?)
+                      \(sessionId == nil ? "" : "AND res.session_id = ?")
                     ORDER BY res.tool_result_chars DESC
                     LIMIT 10000
                     """,
-                arguments: [sessionId, sessionId, from, from, to, to]
+                arguments: [from, from, to, to] + session
             ).compactMap { row -> ToolOutputRanker.Candidate? in
                 let sid: String = row["session_id"]
                 let uuid: String = row["res_uuid"]
@@ -996,10 +1002,10 @@ extension ProviderStore: ReportsRepository {
                 sql: """
                     SELECT session_id, MAX(ordinal) AS max_ordinal
                     FROM turns
-                    WHERE sidechain_only = 0 AND (? IS NULL OR session_id = ?)
+                    WHERE sidechain_only = 0 \(inSession)
                     GROUP BY session_id
                     """,
-                arguments: [sessionId, sessionId]
+                arguments: session
             )
             var maxOrdinal: [String: Int] = [:]
             for row in ordinalRows { maxOrdinal[row["session_id"]] = row["max_ordinal"] }
@@ -1011,10 +1017,10 @@ extension ProviderStore: ReportsRepository {
                            COALESCE(SUM(agg_cost_cache_read_usd), 0) AS cost,
                            COALESCE(SUM(agg_cache_read_tokens), 0) AS tokens
                     FROM turns
-                    WHERE sidechain_only = 0 AND (? IS NULL OR session_id = ?)
+                    WHERE sidechain_only = 0 \(inSession)
                     GROUP BY session_id
                     """,
-                arguments: [sessionId, sessionId]
+                arguments: session
             )
             var rateBySession: [String: Double] = [:]
             var totalCost = 0.0
