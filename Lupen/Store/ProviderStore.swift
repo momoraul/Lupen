@@ -301,15 +301,23 @@ extension ProviderStore: ConversationRepository {
         }
     }
 
-    /// Changes whenever an import adds or replaces this session's steps.
+    /// Changes whenever an import adds or replaces this session's steps. The
+    /// rows alone do not tell: SQLite gives the numbers of the last rows of a
+    /// table out again once they are deleted.
     func stepRevision(sessionId: String) throws -> String {
         try database.pool.read { db in
             let row = try Row.fetchOne(
                 db,
-                sql: "SELECT COUNT(*) AS n, MAX(rowid) AS last FROM steps WHERE session_id = ?",
+                sql: """
+                    SELECT COUNT(*) AS n, MAX(rowid) AS last, (
+                        SELECT MAX(f.imported_at) FROM source_files f
+                        JOIN sessions s ON s.raw_id = f.session_raw_id WHERE s.id = ?1
+                    ) AS imported
+                    FROM steps WHERE session_id = ?1
+                    """,
                 arguments: [sessionId]
             )
-            return "\(row?["n"] ?? 0):\(row?["last"] ?? 0)"
+            return "\(row?["n"] ?? 0):\(row?["last"] ?? 0):\(row?["imported"] ?? "")"
         }
     }
 
