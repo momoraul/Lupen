@@ -39,7 +39,11 @@ struct FloatingSessionsView: View {
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
         .floatingChrome(resizeHint: resizeHint)
-        .onChange(of: model.allEntries, initial: true) { model.entriesChanged() }
+        .onChange(of: model.allEntries, initial: true) {
+            model.entriesChanged()
+            // A row that goes away under the pointer never reports the end of its drag.
+            if let id = drag?.id, model.entries?.contains(where: { $0.id == id }) != true { drag = nil }
+        }
         .task(id: drag?.id) { await scrollWhileDragging() }
     }
 
