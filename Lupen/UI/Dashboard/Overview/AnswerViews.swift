@@ -223,6 +223,7 @@ final class AnswerReaderView: NSView {
     let header = AnswerHeaderView()
     private let content = ReadingRow()
     private let scrollView = OverviewScrollView()
+    private var isScrolling = false
     private var shownStep: String?
 
     init() {
@@ -231,9 +232,13 @@ final class AnswerReaderView: NSView {
         scrollView.setUp(document: document)
         addSubview(scrollView)
         addSubview(header)
-        NotificationCenter.default.addObserver(
-            self, selector: #selector(userScrolled), name: NSScrollView.willStartLiveScrollNotification, object: scrollView
-        )
+        for (name, selector) in [
+            (NSScrollView.willStartLiveScrollNotification, #selector(scrollStarted)),
+            (NSScrollView.didLiveScrollNotification, #selector(scrolled)),
+            (NSScrollView.didEndLiveScrollNotification, #selector(scrollEnded)),
+        ] {
+            NotificationCenter.default.addObserver(self, selector: selector, name: name, object: scrollView)
+        }
     }
 
     @available(*, unavailable)
@@ -241,7 +246,18 @@ final class AnswerReaderView: NSView {
 
     override var isFlipped: Bool { true }
 
-    @objc private func userScrolled() { onScroll?() }
+    @objc private func scrollStarted() {
+        isScrolling = true
+        onScroll?()
+    }
+
+    /// A mouse with a wheel does not say that it starts. What does may roll on
+    /// after another answer was chosen.
+    @objc private func scrolled() {
+        if !isScrolling { onScroll?() }
+    }
+
+    @objc private func scrollEnded() { isScrolling = false }
 
     func show(_ content: AnswerContent) {
         header.show(content)
