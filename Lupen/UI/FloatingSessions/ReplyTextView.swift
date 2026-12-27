@@ -55,7 +55,14 @@ struct ReplyTextView: NSViewRepresentable {
         context.coordinator.parent = self
         guard let textView = scrollView.documentView as? PlaceholderTextView else { return }
         textView.placeholder = placeholder
-        guard !textView.hasMarkedText(), textView.string != text else { return }
+        guard textView.string != text else { return }
+        context.coordinator.isReplacingText = true
+        defer { context.coordinator.isReplacingText = false }
+        // What is being composed belongs to the text that goes away.
+        if textView.hasMarkedText() {
+            textView.inputContext?.discardMarkedText()
+            textView.unmarkText()
+        }
         textView.string = text
         textView.needsDisplay = true
     }
@@ -75,6 +82,8 @@ struct ReplyTextView: NSViewRepresentable {
     @MainActor
     final class Coordinator: NSObject, NSTextViewDelegate {
         var parent: ReplyTextView
+        /// Ending a composition reports its text, which is no longer wanted.
+        var isReplacingText = false
 
         init(_ parent: ReplyTextView) {
             self.parent = parent
@@ -83,6 +92,7 @@ struct ReplyTextView: NSViewRepresentable {
         func textDidChange(_ notification: Notification) {
             guard let textView = notification.object as? NSTextView else { return }
             textView.needsDisplay = true
+            guard !isReplacingText else { return }
             parent.text = textView.string
         }
 
@@ -108,6 +118,13 @@ private final class PlaceholderTextView: NSTextView {
     /// The panel is usually not key yet; without this the first click only
     /// makes it key and typing needs a second one.
     override func acceptsFirstMouse(for event: NSEvent?) -> Bool { true }
+
+    /// AppKit reports a syllable only once it is finished. The Send button
+    /// would leave the last one out.
+    override func setMarkedText(_ string: Any, selectedRange: NSRange, replacementRange: NSRange) {
+        super.setMarkedText(string, selectedRange: selectedRange, replacementRange: replacementRange)
+        didChangeText()
+    }
 
     var placeholder = "" {
         didSet {
