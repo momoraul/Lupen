@@ -1597,7 +1597,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation {
         Lupen found corruption in its derived session index. Rebuild it now? \
         Lupen will re-scan your session logs in the background; your logs on disk \
         are not modified.
-        """) else { return }
+        """ + RebuildLoss.note(for: corrupt.map(\.coordinator.store))) else { return }
         // Re-check liveness: a source may have been switched/removed while the
         // modal was open. Only repair drivers still owned by AppDelegate, and
         // use the file-level rebuild (a corrupt b-tree can't be wiped in place).
