@@ -288,7 +288,11 @@ final class OverviewListView: NSView, WidthFitting {
     private func restore(_ place: (id: RowID, offset: CGFloat)?, resetting: Bool) {
         guard let scrollView = enclosingScrollView else { return }
         if let place, let view = rows.first(where: { $0.id == place.id })?.view {
-            scrollView.contentView.scroll(to: NSPoint(x: 0, y: max(0, view.frame.minY + place.offset)))
+            // A clip view scrolls past the end of what it shows when told to.
+            let clip = scrollView.contentView
+            clip.scroll(to: clip.constrainBoundsRect(
+                NSRect(origin: NSPoint(x: 0, y: view.frame.minY + place.offset), size: clip.bounds.size)
+            ).origin)
         } else if resetting {
             scrollView.contentView.scroll(to: .zero)
         }
