@@ -644,9 +644,10 @@ final class ManageViewController: NSViewController {
                     }
                 }
             }
-        } else {
-            indexingPoll?.invalidate()
+        } else if let poll = indexingPoll {
+            poll.invalidate()
             indexingPoll = nil
+            if store.rowsAreFromIndexing { store.load() }
         }
     }
 }

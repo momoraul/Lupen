@@ -21,6 +21,8 @@ import Observation
 final class ManageStore {
 
     private(set) var rows: [ManageRowModel] = []
+    /// Rows made during indexing are blocked until they are made again.
+    private(set) var rowsAreFromIndexing = false
     var searchText: String = ""
     var sortKey: ManageRowSort = .size
     var sortAscending: Bool = false
@@ -213,6 +215,11 @@ final class ManageStore {
     // MARK: - Load
 
     func load() {
+        // An earlier load must not bring its rows after this one, whether or
+        // not there is anything to read now.
+        scanFlag?.cancel()
+        scanGeneration += 1
+        rowsAreFromIndexing = false
         guard let store = storeProvider(source), let context = contextProvider(source) else {
             rows = []
             diskItems = []
@@ -224,14 +231,11 @@ final class ManageStore {
         let classifier = StorageClassifier(scope: context.classifierScope)
         let prov = provider
 
-        // Cancel any in-flight scan and start a new generation. Both the
-        // index read (synchronous DB queries over many sessions) and FS
-        // measurement run in the background to keep the main thread
+        // Both the index read (synchronous DB queries over many sessions) and
+        // FS measurement run in the background to keep the main thread
         // responsive (plan §3 — zero main-thread blocking).
-        scanFlag?.cancel()
         let flag = ScanCancellationFlag()
         scanFlag = flag
-        scanGeneration += 1
         let generation = scanGeneration
         isScanning = true
         onChange?()
@@ -247,6 +251,7 @@ final class ManageStore {
             let approximate = await self.makeRows(provider: prov, indexed: indexed, disk: nil, classifier: classifier)
             guard generation == self.scanGeneration else { return }
             self.rows = approximate
+            self.rowsAreFromIndexing = self.isIndexingNow
             self.loadCacheInfo()
             self.onChange?()
 
@@ -261,6 +266,7 @@ final class ManageStore {
             let measured = await self.makeRows(provider: prov, indexed: indexed, disk: disk, classifier: classifier)
             guard generation == self.scanGeneration else { return }
             self.rows = measured
+            self.rowsAreFromIndexing = self.isIndexingNow
             self.diskItems = items.sorted { $0.sizeBytes > $1.sizeBytes }
             self.isScanning = false
             self.onChange?()
