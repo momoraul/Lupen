@@ -144,8 +144,9 @@ enum ConversationInlineText {
         guard text.contains("~") else { return text }
         var result = ""
         var end = text.startIndex
-        // A backslash inside code would show, so code is matched to be skipped.
-        for match in text.matches(of: /(`+)(?:(?!\1).)+\1|~+/.dotMatchesNewlines()) {
+        // A backslash would show in code, in an address and after another one, so
+        // these are matched to be skipped.
+        for match in text.matches(of: /(`+)(?:(?!\1).)+\1|https?:\/\/[^\s<>)]+|\\.|~+/.dotMatchesNewlines()) {
             result += text[end..<match.range.lowerBound]
             result += (match.output.0 == "~" ? "\\" : "") + match.output.0
             end = match.range.upperBound
