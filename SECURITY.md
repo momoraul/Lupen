@@ -13,32 +13,42 @@ Lupen only reads files under:
 
 - `~/.claude/projects/**/*.jsonl` — Claude Code's per-session transcript log
 - `~/.claude/sessions/*.json` — which sessions are open and whether they are
-  working or waiting, read while a surface that lists open sessions is in use.
-  The `.key` files beside them hold credentials and are never opened.
+  working or waiting, read from the first time a window lists them until Lupen
+  quits. The `.key` files beside them hold credentials and are never opened.
 - The `.git/HEAD` file of the folders those sessions run in — the branch name,
   read only while **Settings ▸ Floating Sessions** shows branches (off by
   default).
 - The `.git/logs/HEAD` file of the folders a session worked in — titles and
-  times of the commits made there, read while a surface that shows session
-  overviews is in use. Folders for which macOS would ask you first (Desktop,
-  Documents, Downloads, iCloud Drive, other volumes) are left out.
+  times of the commits made there, read when a session overview is put together.
+  Folders for which macOS would ask you first (Desktop, Documents, Downloads,
+  iCloud Drive, other volumes) are left out.
+- `$CODEX_HOME` or `~/.codex` — of what Codex keeps there, only the
+  `sessions/**/rollout-*.jsonl` transcripts, the session titles in
+  `session_index.jsonl` and, while **Settings ▸ Floating Sessions** lists Codex
+  (off by default), the names of the files in `thread-writer-locks/` and whether
+  Codex holds them.
+- `~/.claude/settings.json` — only the statusline entry, to tell whether it is
+  connected to Lupen. Lupen changes that entry when you connect or disconnect it
+  under **Settings ▸ Statusline**, and no other.
+- Folders you add yourself under **Settings ▸ Session Sources**, read like
+  `~/.claude/projects/` or `~/.codex`.
 
 Lupen runs no git command and opens no other file in those folders, except the
 `.git` file through which a worktree names its repository.
 
-The transcript directory is opened **read-only**. New entries are picked up via
-`DispatchSource.makeFileSystemObjectSource(.extend)` — the same kernel
-primitive `tail -f` uses — so there is no polling, no full re-read on
-every tick, and no fan-out to other paths.
+Transcripts are opened **read-only**. macOS reports changes to them through
+file system events. Those can come late, so Lupen also looks every few seconds
+at the size and date of the transcripts that changed last, and of no other file.
 
 Lupen does not read:
 
-- Other Claude Code state (`~/.claude/settings.json`, agents, your skills,
-  commands, conversations outside `projects/`)
+- Other Claude Code state (agents, your skills, commands, conversations outside
+  `projects/`)
 - Browser cookies, any other app's data, or anything in the macOS Keychain
   except the one key Lupen makes for replies (see §2)
-- Any path outside `~/.claude/projects/`, `~/.claude/sessions/*.json`, the branch file above, Lupen's own support folder
-  and its reply plugin (see §2)
+- Codex's credentials and settings (`auth.json`, `config.toml`)
+- Any path other than those above, Lupen's own support folder and its reply
+  plugin (see §2)
 
 ## 2. What Lupen writes
 
