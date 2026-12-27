@@ -1664,17 +1664,30 @@ final class SessionListViewController: NSViewController, NSOutlineViewDataSource
             guard let self = self else { return }
             let newQuery = self.searchField.stringValue
             guard newQuery != self.currentFilter.query else { return }
-            self.currentFilter.query = newQuery
-            self.reloadData()
-            self.onHighlightQueryChanged?(
-                newQuery, self.currentFilter.searchScope.textScope ?? .everything
-            )
+            let source = self.store.sqliteConversationSource
+            let scope = self.currentFilter.searchScope.textScope
+            Task { [weak self] in
+                // Coming off the disk, what a word is found in can take a
+                // second. Read here first, it is in memory when the list asks.
+                await Task.detached(priority: .userInitiated) {
+                    if let scope { _ = source?.sessionHitCounts(newQuery, scope: scope) }
+                }.value
+                self?.commitSearch(newQuery)
+            }
         }
         pendingFilterUpdate = work
         DispatchQueue.main.asyncAfter(
             deadline: .now() + Self.filterDebounce,
             execute: work
         )
+    }
+
+    /// Lists what `query` finds, unless the search field has moved on since.
+    private func commitSearch(_ query: String) {
+        guard query == searchField.stringValue, query != currentFilter.query else { return }
+        currentFilter.query = query
+        reloadData()
+        onHighlightQueryChanged?(currentFilter.query, currentFilter.searchScope.textScope ?? .everything)
     }
 
     /// Read-only exposure of the live search query so the split VC
@@ -2444,6 +2457,9 @@ extension SessionListViewController {
            settings.activeSourceId != source, !store.sessions.contains(where: { $0.id == id }) {
             settings.setActiveSource(id: source)
         }
+        // Text that is not applied yet would hide the session a moment later.
+        pendingFilterUpdate?.cancel()
+        searchField.stringValue = currentFilter.query
         pendingRevealSessionId = id
         // The rows may be the same as last time; the selection is not.
         lastRenderSnapshot.sessionFingerprints = []
