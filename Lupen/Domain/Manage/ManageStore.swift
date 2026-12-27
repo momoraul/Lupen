@@ -244,10 +244,9 @@ final class ManageStore {
                 Self.loadIndexed(from: store)
             }.value
             guard generation == self.scanGeneration else { return }
-            self.rows = ManageReconciler.reconcile(
-                provider: prov, indexed: indexed, diskFiles: [],
-                classifier: classifier, isIndexing: self.isIndexingProvider(), scanned: false
-            )
+            let approximate = await self.makeRows(provider: prov, indexed: indexed, disk: nil, classifier: classifier)
+            guard generation == self.scanGeneration else { return }
+            self.rows = approximate
             self.loadCacheInfo()
             self.onChange?()
 
@@ -259,14 +258,32 @@ final class ManageStore {
                 home: context.providerHome, isCancelled: { flag.isCancelled })
             // Discard this result if a newer load has started.
             guard generation == self.scanGeneration else { return }
-            // Indexing state may change during the scan, so re-evaluate at refine time.
-            self.rows = ManageReconciler.reconcile(
-                provider: prov, indexed: indexed, diskFiles: disk,
-                classifier: classifier, isIndexing: self.isIndexingProvider(), scanned: true
-            )
+            let measured = await self.makeRows(provider: prov, indexed: indexed, disk: disk, classifier: classifier)
+            guard generation == self.scanGeneration else { return }
+            self.rows = measured
             self.diskItems = items.sorted { $0.sizeBytes > $1.sizeBytes }
             self.isScanning = false
             self.onChange?()
+        }
+    }
+
+    /// Off the main thread, where thousands of sessions would stall the
+    /// window. Made again if indexing starts or ends meanwhile: rows made
+    /// during indexing are blocked, and the window loads them again at its end
+    /// only if indexing is still on when they arrive.
+    private func makeRows(
+        provider: ProviderKind, indexed: [ManageReconciler.IndexedSession],
+        disk: [ManageReconciler.DiskFile]?, classifier: StorageClassifier
+    ) async -> [ManageRowModel] {
+        while true {
+            let isIndexing = isIndexingProvider()
+            let rows = await Task.detached(priority: .userInitiated) {
+                ManageReconciler.reconcile(
+                    provider: provider, indexed: indexed, diskFiles: disk ?? [],
+                    classifier: classifier, isIndexing: isIndexing, scanned: disk != nil
+                )
+            }.value
+            if isIndexing == isIndexingProvider() { return rows }
         }
     }
 
