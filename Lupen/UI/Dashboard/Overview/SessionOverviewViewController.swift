@@ -35,7 +35,8 @@ final class SessionOverviewViewController: NSViewController {
 
     private var sessionId: String?
     /// The day is part of it: rows say "Today" and "Yesterday".
-    private var rendered: (sessionId: String, overview: SessionOverview, day: Date)?
+    /// Without an overview it is the note that there is nothing to show.
+    private var rendered: (sessionId: String, overview: SessionOverview?, day: Date)?
     /// The answer someone went to. nil follows the newest one.
     private var pinnedId: SessionOverview.Exchange.ID?
     private var shownAnswer: AnswerContent?
@@ -181,6 +182,8 @@ final class SessionOverviewViewController: NSViewController {
     }
 
     private func hideContentUntilLoaded() {
+        rendered = nil
+        shownAnswer = nil
         splitView.isHidden = true
         placeholder.isHidden = true
         loadingNoticeTask = Task { [weak self] in
@@ -191,8 +194,10 @@ final class SessionOverviewViewController: NSViewController {
     }
 
     private func show(_ overview: SessionOverview?, sessionId: String, activity: SessionActivity) {
+        let today = Calendar.current.startOfDay(for: Date())
         guard let overview else {
             showPlaceholder("Nothing to Show Yet", "This session has no prompt from you in the index.")
+            rendered = (sessionId, nil, today)
             return
         }
         if activity == .unknown, overview.state == .working {
@@ -201,8 +206,7 @@ final class SessionOverviewViewController: NSViewController {
                 if !Task.isCancelled { self?.reload() }
             }
         }
-        let isSameSession = rendered?.sessionId == sessionId
-        let today = Calendar.current.startOfDay(for: Date())
+        let isSameSession = rendered?.overview != nil && rendered?.sessionId == sessionId
         if isSameSession, rendered?.overview == overview, rendered?.day == today { return }
         rendered = (sessionId, overview, today)
         placeholder.isHidden = true
@@ -224,7 +228,7 @@ final class SessionOverviewViewController: NSViewController {
 
     private func choose(_ exchange: SessionOverview.Exchange) {
         if splitView.hasTwoColumns {
-            pinnedId = exchange == rendered?.overview.lastAnswered ? nil : exchange.id
+            pinnedId = exchange == rendered?.overview?.lastAnswered ? nil : exchange.id
         } else {
             pinnedId = pinnedId == exchange.id ? nil : exchange.id
         }
@@ -259,9 +263,9 @@ final class SessionOverviewViewController: NSViewController {
     }
 
     private func present(_ exchange: SessionOverview.Exchange, text: String?) {
-        guard let rendered else { return }
+        guard let rendered, let overview = rendered.overview else { return }
         let content = AnswerContent(
-            exchange: exchange, in: rendered.overview,
+            exchange: exchange, in: overview,
             agent: SessionOverviewWording.agentName(for: rendered.sessionId), text: text
         )
         shownAnswer = content
@@ -288,6 +292,7 @@ extension SessionOverviewViewController {
     var readerForTesting: AnswerReaderView { reader }
     var splitForTesting: OverviewSplitView { splitView }
     var shownAnswerForTesting: AnswerContent? { shownAnswer }
-    var isShowingOverviewForTesting: Bool { !splitView.isHidden && rendered != nil }
+    var isShowingOverviewForTesting: Bool { !splitView.isHidden && rendered?.overview != nil }
+    var noteForTesting: String? { placeholder.isHidden ? nil : placeholderTitle.stringValue }
 }
 #endif
