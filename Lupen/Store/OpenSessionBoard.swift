@@ -204,16 +204,11 @@ final class OpenSessionBoard {
         }
     }
 
-    /// Waits for the index, which tells a new conversation from an old one.
-    private func followTitles() {
-        guard !settings.sessionTitles.isEmpty, case .sessions(let sessions) = listing,
-              store.sessions.contains(where: { $0.provider == .claudeCode }) else { return }
-        func indexed(_ id: String) -> Session? {
-            store.sessions.first { $0.provider == .claudeCode && $0.rawSessionId == id }
-        }
+    /// The index tells a new conversation from an old one.
+    private func followTitles(to sessions: [OpenSession], indexed: [String: Session]) {
         var titles = settings.sessionTitles
         titles.follow(sessions) { old, new in
-            guard let start = indexed(new)?.startTime, let end = indexed(old)?.endTime else { return true }
+            guard let start = indexed[new]?.startTime, let end = indexed[old]?.endTime else { return true }
             return start >= end
         }
         if titles != settings.sessionTitles { settings.sessionTitles = titles }
@@ -221,7 +216,6 @@ final class OpenSessionBoard {
 
     /// One pass at a time; changes that arrive meanwhile start one more.
     private func refresh() {
-        followTitles()
         needsRefresh = true
         guard refreshTask == nil else { return }
         refreshTask = Task { [weak self] in
@@ -238,11 +232,15 @@ final class OpenSessionBoard {
         guard case .sessions(let sessions) = listing else { return nil }
         let source = claudeCodeSource()
         let openIds = Set(sessions.map(\.sessionId))
-        var current = store.sessions.filter { $0.provider == .claudeCode && openIds.contains($0.rawSessionId) }
-        if let source, !isIndexOnScreen { current += await Self.sessions(openIds, in: source.store) }
+        // A title may have to go on from a session that is not open any more.
+        let ids = openIds.union(settings.sessionTitles.filter { $0.trace != nil }.map(\.sessionId))
+        var current = store.sessions.filter { $0.provider == .claudeCode && ids.contains($0.rawSessionId) }
+        if let source, !isIndexOnScreen { current += await Self.sessions(ids, in: source.store) }
         let indexed = Dictionary(current.map { ($0.rawSessionId, $0) }, uniquingKeysWith: { first, _ in first })
-            .merging(knownSessions.filter { openIds.contains($0.key) }) { current, _ in current }
-        knownSessions = indexed
+            .merging(knownSessions) { current, _ in current }
+        knownSessions = indexed.filter { openIds.contains($0.key) }
+        // The list on screen comes a moment after its index.
+        if source != nil, !isIndexOnScreen || !store.sessions.isEmpty { followTitles(to: sessions, indexed: indexed) }
         var entries: [Entry] = []
         for session in sessions {
             var overview: SessionOverview?
