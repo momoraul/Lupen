@@ -376,7 +376,9 @@ extension ProviderStore: ConversationRepository {
         // out at the final raw_locators join. CROSS JOIN pins the queue
         // as the outer loop — the planner otherwise scans the session's
         // whole link set once per dequeued row (~0.4s on an 18k-line
-        // session vs ~0ms seeking idx_parent_links_parent).
+        // session vs ~0ms seeking idx_parent_links_parent). The two
+        // raw_locators joins are pinned for the same reason: left to the
+        // planner, they start from every line of the session.
         try database.pool.read { db in
             try Row.fetchAll(
                 db,
@@ -401,7 +403,7 @@ extension ProviderStore: ConversationRepository {
                     SELECT l.owner_id AS uuid, s.ordinal AS step_ordinal, f.path AS source_path,
                            l.byte_offset, l.byte_length, f.byte_size, f.modified_at
                     FROM steps s
-                    JOIN raw_locators l
+                    CROSS JOIN raw_locators l
                       ON l.session_id = s.session_id
                      AND l.owner_kind = 'stepLine'
                      AND l.owner_id = s.uuid
@@ -411,7 +413,7 @@ extension ProviderStore: ConversationRepository {
                     SELECT l.owner_id, NULL, f.path, l.byte_offset, l.byte_length,
                            f.byte_size, f.modified_at
                     FROM merged_lines m
-                    JOIN raw_locators l
+                    CROSS JOIN raw_locators l
                       ON l.session_id = ?1
                      AND l.owner_kind = 'stepLine'
                      AND l.owner_id = m.uuid
