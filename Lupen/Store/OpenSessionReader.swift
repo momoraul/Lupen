@@ -109,8 +109,7 @@ struct OpenSessionReader: Sendable {
         var newestById: [String: OpenSession] = [:]
         var unreadableCount = 0
         for (pid, url) in files {
-            let file = (try? Data(contentsOf: url))
-                .flatMap { try? JSONDecoder().decode(File.self, from: $0) }
+            let file = (try? Data(contentsOf: url)).flatMap(File.init(contents:))
             guard isRunning(pid, file?.processStart) else { continue }
             guard let session = file?.session(pid: pid) else {
                 unreadableCount += 1
@@ -170,6 +169,20 @@ struct OpenSessionReader: Sendable {
             statusUpdatedAt = value(.statusUpdatedAt)
             procStart = value(.procStart)
             version = value(.version)
+        }
+
+        /// Claude Code writes the file in place, and now and then the end of a
+        /// longer version stays behind the new one.
+        init?(contents: Data) {
+            var rest = contents[...]
+            while true {
+                if let file = try? JSONDecoder().decode(File.self, from: rest) {
+                    self = file
+                    return
+                }
+                guard let end = rest.dropLast().lastIndex(of: UInt8(ascii: "}")) else { return nil }
+                rest = rest[...end]
+            }
         }
 
         var processStart: Date? {
