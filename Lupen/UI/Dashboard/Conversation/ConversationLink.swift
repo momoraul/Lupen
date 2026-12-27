@@ -38,8 +38,10 @@ enum ConversationLink: Equatable {
     func open() {
         switch self {
         case .web(let url): NSWorkspace.shared.open(url)
-        case .file(let path): Process.launchedProcess(launchPath: "/usr/bin/open", arguments: ["-R", path])
-        case .folder(let path): Process.launchedProcess(launchPath: "/usr/bin/open", arguments: [path])
+        // Shown in Finder, never opened: what stands above a missing file can be
+        // an app or a script.
+        case .file(let path), .folder(let path):
+            Process.launchedProcess(launchPath: "/usr/bin/open", arguments: ["-R", path])
         }
     }
 }
