@@ -58,12 +58,15 @@ Lupen writes only to its own data and preference locations:
   that lets Lupen launch incrementally instead of re-parsing every JSONL
   on every start). Format is internal and version-tagged; mismatched
   versions trigger a full re-parse instead of crashing.
-- `~/Library/Logs/Lupen/` — diagnostic logs written via `LoggerService`.
+- `~/Library/Application Support/Lupen/Logs/` — diagnostic logs written via
+  `LoggerService`.
   Includes parse-rejection counts and timing summaries, **never** raw
   prompt or response content.
 - `~/Library/Preferences/com.momoraul.lupen.plist` — the standard macOS
   preferences file. Boolean toggles, picker selections, window
   positions.
+- `~/.claude/lupen/*.json` — Lupen's own settings: the titles you gave
+  sessions, the ones you hid, and which groups and cards are open.
 - `~/.claude/lupen/ratelimit-samples.jsonl` — append-only log of the
   rate-limit signals Claude Code's `statusline-tap` writes to Lupen.
   This file is created and rotated by Lupen itself; it never leaves
