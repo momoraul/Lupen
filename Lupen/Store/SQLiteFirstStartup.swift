@@ -391,9 +391,9 @@ final class SQLiteFirstStartup: @unchecked Sendable {
 
     /// FSEvents → debounced note to the coordinator: it demotes exactly the
     /// changed sources, re-queues their units, and lets the touched session
-    /// jump the queue so an open conversation updates first. Units always
-    /// restart from byte 0 (G13) — re-import is idempotent, so there is no
-    /// tail-cursor state to corrupt.
+    /// jump the queue so an open conversation updates first. Re-import is
+    /// idempotent: a unit restarts from byte 0 (G13) unless the index shows that
+    /// only the end of a session is new (`ClaudeTailImporter`).
     private func startWatching() {
         let directory: URL
         switch source {
