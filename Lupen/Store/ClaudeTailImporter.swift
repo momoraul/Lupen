@@ -477,11 +477,14 @@ struct ClaudeTailImporter {
 
 extension ClaudeDetailImporter {
     /// nil when the session has to be read whole.
-    func importTail(of unit: ClaudeImportUnit, isCancelled: () -> Bool) -> Outcome? {
+    func importTail(of unit: ClaudeImportUnit, isCancelled: () -> Bool) throws -> Outcome? {
         do {
             return try ClaudeTailImporter(importer: self, unit: unit).run(isCancelled: isCancelled)
         } catch is NeedsFullImport {
             return nil
+        } catch where ProviderDatabase.isDiskFull(error) {
+            // There is no room for the whole session either.
+            throw error
         } catch {
             // A full import does not depend on what the index holds.
             LoggerService.shared.logFromAnyThread(

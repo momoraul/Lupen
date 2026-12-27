@@ -127,7 +127,7 @@ struct ClaudeDetailImporter: Sendable {
     ) throws -> Outcome {
         var outcome = Outcome()
         guard !unit.files.isEmpty else { return outcome }
-        if let tail = importTail(of: unit, isCancelled: isCancelled) { return tail }
+        if let tail = try importTail(of: unit, isCancelled: isCancelled) { return tail }
 
         // Pass 1: stream-decode every file of the unit.
         var parses: [FileParse] = []
