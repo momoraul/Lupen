@@ -281,7 +281,7 @@ extension SessionOverview {
                 let draft = Draft(
                     turnId: step.turnId, askedAt: step.timestamp, ask: ask, lastStepAt: step.timestamp
                 )
-                if let previous = drafts.last, previous.ask == ask,
+                if let previous = drafts.last, previous.ask == ask, previous.answer == nil,
                    step.timestamp.timeIntervalSince(previous.askedAt) < retryWindow {
                     drafts[drafts.count - 1] = draft
                 } else {
