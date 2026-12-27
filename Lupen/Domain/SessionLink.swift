@@ -14,6 +14,13 @@ struct SessionLink: Equatable, Sendable {
 
     let rawSessionId: String
 
+    /// For a session that no index knows yet: Codex makes version 7 ids,
+    /// Claude Code version 4.
+    var likelyProvider: ProviderKind {
+        let version = UUID(uuidString: rawSessionId).map { $0.uuid.6 >> 4 }
+        return version == 7 ? .codex : .claudeCode
+    }
+
     /// Nil unless the link names a session: any app can open one, so nothing
     /// but a UUID gets through.
     init?(url: URL) {

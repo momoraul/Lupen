@@ -1502,7 +1502,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation {
         // Most likely a session too new to be indexed.
         LoggerService.shared.info("Linked session \(link.rawSessionId) is not indexed yet", context: "App")
         dashboardController.showOverview(
-            sessionId: ProviderScopedID(provider: .claudeCode, rawSessionId: link.rawSessionId).value
+            sessionId: ProviderScopedID(provider: link.likelyProvider, rawSessionId: link.rawSessionId).value,
+            sourceId: link.likelyProvider.rawValue
         )
     }
 
