@@ -1749,12 +1749,11 @@ extension ProviderStore: ImportWriting {
                         """,
                     arguments: [rawId, sessionId]
                 ) ?? false,
-                hasStaleCosts: try all(
-                    "SELECT DISTINCT model, pricing_version FROM requests WHERE session_id = ?"
-                ) { row -> Bool in
-                    let version: Int? = row[1]
-                    return version != PricingTable.version(for: row[0])
-                }.contains(true)
+                hasStaleCosts: try Row.fetchAll(
+                    db,
+                    sql: "SELECT DISTINCT \(Self.priceColumns) FROM requests WHERE session_id = ?",
+                    arguments: [sessionId]
+                ).contains(where: Self.isPriceStale)
             )
         }
     }
@@ -2562,24 +2561,22 @@ extension ProviderStore: ImportWriting {
 
     func sessionIdsWithStaleCosts() throws -> [String] {
         let candidates = try database.pool.read { db in
-            try Row.fetchAll(
-                db,
-                sql: """
-                    SELECT DISTINCT session_id, model, speed, pricing_version,
-                        cost_confidence IS ? AS lacks_cost
-                    FROM requests
-                    """,
-                arguments: [CostConfidence.unavailable.rawValue]
-            )
+            try Row.fetchAll(db, sql: "SELECT DISTINCT session_id, \(Self.priceColumns) FROM requests")
         }
-        let stale = candidates.filter { row in
-            let model: String? = row["model"]
-            let version: Int? = row["pricing_version"]
-            if version != PricingTable.version(for: model) { return true }
-            guard let model, row["lacks_cost"] else { return false }
-            return PricingTable.canPrice(model: model, speed: row["speed"])
-        }
-        return Set(stale.map { $0["session_id"] as String }).sorted()
+        return Set(candidates.filter(Self.isPriceStale).map { $0["session_id"] as String }).sorted()
+    }
+
+    private static let priceColumns = """
+        model, speed, pricing_version, cost_confidence IS '\(CostConfidence.unavailable.rawValue)' AS lacks_cost
+        """
+
+    /// Priced before its model's price changed, or before it had one.
+    private static func isPriceStale(_ row: Row) -> Bool {
+        let model: String? = row["model"]
+        let version: Int? = row["pricing_version"]
+        if version != PricingTable.version(for: model) { return true }
+        guard let model, row["lacks_cost"] else { return false }
+        return PricingTable.canPrice(model: model, speed: row["speed"])
     }
 
     // MARK: Shared write helpers (run inside a caller's transaction)
