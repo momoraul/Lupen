@@ -106,11 +106,12 @@ final class OpenSessionBoard {
     }
 
     private func claudeCodeSource() -> SQLiteConversationSource? {
-        if let current = store.sqliteConversationSource, current.provider == .claudeCode,
+        let prefs = settings.floatingSessions
+        if let current = store.sqliteConversationSource,
            // Another folder of Claude Code's does not hold the open sessions.
-           knownIndex == nil || current.sourceId == ProviderKind.claudeCode.rawValue {
+           current.sourceId == ProviderKind.claudeCode.rawValue {
             knownIndex = Index(source: current, importDelayedChanges: store.importDelayedChanges ?? { _ in })
-        } else if knownIndex == nil, settings.floatingSessions.isShown, let index = openIndex?() {
+        } else if knownIndex == nil, prefs.isShown, prefs[.claudeCode], let index = openIndex?() {
             knownIndex = index
             // It has yet to import what changed since the app last ran, large
             // sessions last.
