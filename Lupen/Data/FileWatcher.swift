@@ -19,8 +19,8 @@ import CoreServices
 /// main thread.
 final class FileWatcher: @unchecked Sendable {
     private let queue = DispatchQueue(label: "com.momoraul.lupen.filewatcher", qos: .utility)
-    /// `queue` access only.
-    private var followsFolders = false
+    /// `queue` access only. Not private for the tests of `dispatchEvents`.
+    var followsFolders = false
 
     private nonisolated(unsafe) var stream: FSEventStreamRef?
     private nonisolated(unsafe) var onFileAppend: ((URL, Data) -> Void)?
@@ -126,7 +126,8 @@ final class FileWatcher: @unchecked Sendable {
     /// Routing entry point invoked from the FSEvents callback. Filters to
     /// Claude JSONL files and workflow metadata JSON files, then classifies
     /// each event as append vs. new file based on its flags.
-    fileprivate func dispatchEvents(paths: [String], flags: [FSEventStreamEventFlags]) {
+    /// Not private so that tests can hand it events macOS would send late.
+    func dispatchEvents(paths: [String], flags: [FSEventStreamEventFlags]) {
         guard let onFileAppend, let onDirectoryChange else { return }
 
         var sawDirectoryMutation = false
