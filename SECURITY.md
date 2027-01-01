@@ -80,10 +80,21 @@ log stays read-only from Lupen's side.
 **Settings ▸ Floating Sessions ▸ Install Reply Plugin** adds one folder,
 `~/.claude/skills/lupen-bridge/`, and **Remove** deletes it again. Nothing is
 written there before you press the button, and `settings.json` is not touched.
+At launch Lupen upgrades older, unmodified installations using the existing
+public key. The private key stays in the Keychain. Removing the plugin stops
+automatic updates. Open sessions normally reload the plugin automatically.
+
 The folder is a Claude Code plugin that every session you open loads. Twice a
 second it looks for a message in `~/Library/Application Support/Lupen/replies/`
 (readable by you alone) and enters it as your next prompt. The files are deleted
 as soon as they are read.
+
+The plugin sends absolute paths as text prefixed with `Path: `. It does not
+attach file contents. A leading `!` is blocked. For a slash command, the plugin
+checks the session's command list and runs only an exact match from a user
+skill or plugin. Built-in commands such as `/clear` and MCP commands stay in
+the terminal. A skill can take actions under the session's permissions, just
+as it can when invoked from the terminal.
 
 Claude Code treats such a prompt as your own words, so a "yes" sent this way can
 approve an action. A program that could write messages could approve things in

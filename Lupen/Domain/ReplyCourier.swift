@@ -26,6 +26,7 @@ struct ReplyCourier: Sendable {
     enum Failure: Error, Equatable, Sendable {
         case emptyPrompt
         case unsupportedPrefix
+        case commandUnavailable
         case noKey(String)
         case notWritten(String)
         /// Nobody took the message. It was withdrawn.
@@ -44,10 +45,11 @@ struct ReplyCourier: Sendable {
         var message: String {
             switch self {
             case .emptyPrompt: "Type a message first."
-            case .unsupportedPrefix: "Messages that start with / or ! can only be typed in the terminal."
+            case .unsupportedPrefix: "Messages starting with ! can only be typed in the terminal."
+            case .commandUnavailable: "Not sent. Use a skill or plugin command available in this session, or type it in the terminal."
             case .noKey(let reason): "Not sent: \(reason)"
             case .notWritten(let reason): "Not sent: \(reason)"
-            case .notTaken: "Not sent: the session didn’t pick it up. Type /reload-plugins there and try again."
+            case .notTaken: "Not sent: the session didn’t pick it up. Check the terminal and try again."
             case .rejected: "Not sent: the session didn’t accept Lupen’s key. Reinstall the reply plugin in Settings."
             case .moved: "Not sent: the session changed. Check the terminal."
             case .late: "Not sent: the session picked it up too late. Try again."
@@ -64,7 +66,7 @@ struct ReplyCourier: Sendable {
     static func validate(_ prompt: String) -> Result<String, Failure> {
         let trimmed = prompt.trimmingCharacters(in: .whitespacesAndNewlines)
         guard let first = trimmed.first else { return .failure(.emptyPrompt) }
-        guard first != "/", first != "!" else { return .failure(.unsupportedPrefix) }
+        guard first != "!" else { return .failure(.unsupportedPrefix) }
         return .success(trimmed)
     }
 
@@ -182,6 +184,7 @@ struct ReplyCourier: Sendable {
                 case "moved": .failure(.moved)
                 case "late": .failure(.late)
                 case "refused": .failure(.refused)
+                case "commandUnavailable": .failure(.commandUnavailable)
                 default: .failure(.rejected)
                 }
             }

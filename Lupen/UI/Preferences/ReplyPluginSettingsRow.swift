@@ -46,11 +46,11 @@ struct ReplyPluginSettingsRow: View {
         let folder = (replies.plugin.directory.path as NSString).abbreviatingWithTildeInPath
         return switch replies.pluginState {
         case .notInstalled:
-            "Adds a Claude Code plugin in \(folder) that takes messages from this window. It accepts only what Lupen signed with a key in your Keychain, because Claude treats such a message as your own words, approvals included."
+            "Adds a Claude Code plugin in \(folder) that takes messages from this window and updates automatically when Lupen starts. It accepts only what Lupen signed with a key in your Keychain, because Claude treats such a message as your own words, approvals included."
         case .needsUpdate:
             "The plugin in \(folder) isn’t the one this version of Lupen comes with."
         case .installed:
-            "Installed in \(folder). Sessions you open from now on take messages. In one that was already open, type /reload-plugins once."
+            "Installed in \(folder). Lupen checks for plugin updates at launch. Open sessions pick up updates automatically."
         }
     }
 
