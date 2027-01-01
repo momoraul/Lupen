@@ -50,9 +50,27 @@ asset** (large binaries don't belong in Pages) and point each appcast
 
 ## Cutting a release
 
-1. Bump `MARKETING_VERSION` (and `CURRENT_PROJECT_VERSION`) in
-   `Config/Shared.xcconfig`. Add a Changelog entry in `README.md`.
-2. Run the pipeline (fill the CONFIG block in the script or export the vars):
+### Why the order matters
+
+Three published values are derived from the DMG's bytes: the appcast's
+`sparkle:edSignature` and `length`, and the Homebrew cask's `sha256`. A rebuild
+is never byte-identical (timestamps, notarization ticket), so **every one of
+them changes**. Commit them before the DMG is uploaded and you have a window in
+which a second `release.sh` run silently invalidates all three — Homebrew then
+fails its checksum and Sparkle rejects the signature.
+
+So: **upload first, derive the digests from the uploaded asset, commit last.**
+`release.sh` refuses to run twice for the same version (see step 2).
+
+### Steps
+
+1. Bump `MARKETING_VERSION` in `Config/Shared.xcconfig`, and
+   **`CURRENT_PROJECT_VERSION` by 1** — Sparkle compares build numbers, so
+   without the bump existing installs never see the update. Add a Changelog
+   entry in `README.md`. Merge this to `main` before continuing; the `v<version>`
+   tag must land on that commit.
+2. Run the pipeline **once** (fill the CONFIG block in the script or export the
+   vars):
 
    ```bash
    DEVELOPER_ID="Developer ID Application: Your Name (TEAMID)" \
@@ -64,11 +82,44 @@ asset** (large binaries don't belong in Pages) and point each appcast
 
    It archives → signs → notarizes → staples → builds the DMG → signs it for
    Sparkle → emits an `<item>` snippet under `build/appcast/`.
-3. Create a **GitHub Release** tagged `v<version>` and attach the DMG.
-4. Paste the emitted `<item>` into `docs/appcast.xml` (newest first), fixing the
+
+   After a successful run the script refuses to run again for that version
+   (`item-<version>.xml` is its marker) and tells you so. That refusal means you
+   do not need it again — use the DMG and item file it already produced. Only
+   `FORCE=1 Tools/release.sh` overrides it, and then every digest below must be
+   re-derived from the new DMG.
+3. Create the **GitHub Release** and upload the DMG, *before* touching the
+   appcast or the cask:
+
+   ```bash
+   GH_HOST=github.com gh release create v<version> build/appcast/Lupen-<version>.dmg \
+     --title "Lupen v<version>" \
+     --target "$(git rev-parse origin/main)" \
+     --notes "<changelog summary>"
+   ```
+
+   `--target` takes a branch name or the **full 40-character SHA**; an
+   abbreviated SHA fails with `HTTP 422 Release.target_commitish is invalid`.
+   Passing it explicitly keeps the tag on the release commit instead of whatever
+   lands on `main` next.
+4. Cross-check three values before committing anything. If they disagree, the
+   pipeline ran twice — stop and re-derive rather than publishing a mismatch:
+
+   ```bash
+   GH_HOST=github.com gh release view v<version> --json assets --jq '.assets[]|{name,size,digest}'
+   shasum -a 256 build/appcast/Lupen-<version>.dmg
+   grep -o 'length="[0-9]*"' build/appcast/item-<version>.xml
+   ```
+
+   The uploaded `digest` must equal the local `shasum` (that value is the cask's
+   `sha256`), and the uploaded `size` must equal the item's `length`.
+5. Paste the emitted `<item>` into `docs/appcast.xml` (newest first), fixing the
    `<enclosure url>` to the release asset URL if needed, and commit/publish.
-5. (If a Homebrew cask exists) bump its `version` + `sha256`
-   (`shasum -a 256 <dmg>`).
+6. (If a Homebrew cask exists) bump its `version` + `sha256` to the digest
+   confirmed in step 4, and commit/push.
+7. Verify end to end: `brew update && brew upgrade --cask lupen && lupen --version`.
+   Homebrew checks the `sha256` itself, so a successful install is real evidence
+   the published digest matches.
 
 Existing users get the update via Sparkle; new users download the DMG or
 `brew install --cask`.
@@ -88,6 +139,13 @@ DMG-only users run `lupen install-cli` instead. The CLI updates with the app
 (same bundle), so there's nothing extra to ship per release after this.
 
 ## Packaging gotchas
+- **"notary profile not found" can be a lie.** The preflight check discards
+  `notarytool`'s output, so an expired **Apple Developer Program License
+  Agreement** (HTTP 403 `A required agreement is missing or has expired`) looks
+  identical to a missing keychain profile. Read the raw error before touching
+  the profile: `xcrun notarytool history --keychain-profile lupen-notary`. On a
+  403, accept the agreement at developer.apple.com — the EU DSA trader
+  declaration may be gating it.
 - **Hardened Runtime** + `--timestamp` are required for notarization (the
   script sets them).
 - The Sparkle framework's XPC services inside the bundle must be signed — the
