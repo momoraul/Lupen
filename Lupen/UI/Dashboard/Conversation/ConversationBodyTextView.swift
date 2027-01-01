@@ -153,6 +153,17 @@ final class ConversationBodyTextView: NSTextView, NSTextViewDelegate {
 /// Draws the background of inline code no larger than the letters. A line is
 /// half as high again, and where the code wraps it goes on to the edge.
 private final class CodeChipLayoutManager: NSLayoutManager {
+    // AppKit passes the origin to drawBackground, but omits it from the
+    // nested fill callback. Restore the previous value for reentrant drawing.
+    private var drawingOrigin = NSPoint.zero
+
+    override func drawBackground(forGlyphRange glyphsToShow: NSRange, at origin: NSPoint) {
+        let previous = drawingOrigin
+        drawingOrigin = origin
+        defer { drawingOrigin = previous }
+        super.drawBackground(forGlyphRange: glyphsToShow, at: origin)
+    }
+
     override func fillBackgroundRectArray(
         _ rectArray: UnsafePointer<NSRect>, count rectCount: Int, forCharacterRange charRange: NSRange, color: NSColor
     ) {
@@ -167,7 +178,7 @@ private final class CodeChipLayoutManager: NSLayoutManager {
         }
         color.setFill()
         let height = ceil(font.ascender - font.descender) + 1
-        let origin = firstTextView?.textContainerOrigin ?? .zero
+        let origin = drawingOrigin
         let glyphs = glyphRange(forCharacterRange: charRange, actualCharacterRange: nil)
         enumerateLineFragments(forGlyphRange: glyphs) { _, _, container, line, _ in
             let letters = self.boundingRect(forGlyphRange: NSIntersectionRange(glyphs, line), in: container)
