@@ -64,7 +64,7 @@ struct ClosingQuestion: Equatable, Sendable {
         #"(?:알려|정해|골라|답해|말씀해|승인해|선택해) ?(?:주세요|주십시오)\.?$|(?:알려|정해|골라) ?주시면|\b(?:let me know|tell me) (?:which|what|whether|if|how|when)\b|\bplease (?:confirm|choose|pick|decide|approve|advise)\b"#,
         .caseInsensitive
     )
-    /// "고칠 곳이 있으면 알려 주세요" closes an answer without waiting for one.
+    /// "Let me know if anything needs fixing" closes an answer without waiting for one.
     private static let optionalOffer = OverviewText.pattern(
         #"[가-힣]면 .{0,30}(?:알려|정해|골라|말씀)|\bif you(?:'d| would)? (?:need|want|like|have|prefer|run into)\b|\bif (?:anything|there(?:'s| is))\b"#,
         .caseInsensitive
@@ -104,8 +104,8 @@ struct ClosingQuestion: Equatable, Sendable {
             && OverviewText.firstMatch(of: decisionHeading, in: OverviewText.cleanLine(line)) != nil
     }
 
-    /// The lead-in is capped so that a report section such as "서버와
-    /// 클라이언트가 함께 정할 것" is not taken for a question to the user.
+    /// The lead-in is capped so that a report section such as "Decisions for
+    /// the server and client together" is not taken for a question to the user.
     private static let decisionHeading = OverviewText.pattern(
         #"^.{0,8}(?:정할 것|정해 ?주실 것|정해야 할 것|결정할 것|결정해 ?주실 것|결정이 필요한 것|결정 필요)|^.{0,12}(?:decisions? (?:needed|required|for you)|needs? your (?:decision|input|call)|questions? for you|open questions?|to decide)\b"#,
         .caseInsensitive

@@ -12,7 +12,7 @@ import Foundation
 ///
 /// Recaps nearly all run "what, how far, what next". The words stay as
 /// written; only the ending that joins the two halves is closed
-/// ("고쳤고," becomes "고쳤음"), so that the first half reads as a heading.
+/// (a Korean connective becomes a nominal ending) so that the first half reads as a heading.
 struct SubjectLine: Equatable, Sendable {
     let subject: String
     /// nil when the recap is one clause.
@@ -70,8 +70,8 @@ struct SubjectLine: Equatable, Sendable {
         #"(?:(?<noun>(?:작업|중|것|목표|상태|단계|(?<![가-힣])일|과제|초안|차례|문제|계획|draft|PR)(?:\([^)]*\))?)(?:이며|이고|인데|이었고|이었으며|였고|으로)|(?<stem>[가-힣])(?:고|으며|며|지만|는데|으나))(?:,\s+|$)|(?<topic>작업|(?<![가-힣])일|과제)[은는]\s+"#
     )
 
-    /// "고쳤" → "고쳤음", "마치" → "마침". nil for a stem that says what
-    /// happens next to something else ("보고", "하고") rather than what was done.
+    /// Nominalizes completed Korean verb stems. Returns nil for a stem that
+    /// describes a concurrent action rather than completed work.
     private static func closed(_ stem: String) -> String? {
         guard let last = stem.last, let final = finalConsonant(of: last) else { return nil }
         if final == doubleSiot { return stem + "음" }
@@ -81,7 +81,7 @@ struct SubjectLine: Equatable, Sendable {
 
     private static let finishedStem = ["마치", "끝내", "완료하", "구현하", "정리하", "처리하"]
 
-    /// A whole sentence as a heading: "고치고 있습니다." → "고치고 있음".
+    /// Turns a complete Korean sentence into a concise nominal heading.
     private static func heading(_ sentence: String) -> String {
         var text = Substring(sentence)
         while let last = text.last, ".!…".contains(last) { text = text.dropLast() }

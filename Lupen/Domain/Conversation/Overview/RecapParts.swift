@@ -11,7 +11,7 @@ import Foundation
 /// both into one paragraph; only the second half needs an action.
 ///
 /// The words stay as written. Only the lead-in that a "Next" label repeats
-/// ("다음은", "Next,") is left out.
+/// (the Korean and English equivalents of "Next,") is left out.
 struct RecapParts: Equatable, Sendable {
     /// What was done, in full.
     let progress: String
@@ -106,7 +106,7 @@ struct RecapParts: Equatable, Sendable {
         #"^(?:다음(?:은|(?:으로|에)는?,?| (?:할|하실) 일은| (?:행동|단계|순서|작업)[은는로])\s|남은 (?:할 )?(?:일|것|작업|건|결정|확인)[은는]\s|결정하실|정하실|대기 중인|답을 기다리는|끝나면|통과하면|(?:(?:the )?next(?: up| steps?| action)?(?: is\b|[,:])|remaining(?: work| steps?)?(?: is\b| are\b|:)|you (?:need to|decide)\b|to finish\b))"#,
         .caseInsensitive
     )
-    /// `… 끝났고 다음은 …`, `… (#12) 다음은 …`, `… done, next is …`
+    /// Matches Korean and English transitions such as "done, next is ...".
     private static let nextClause = OverviewText.pattern(
         #"(?:,\s*|(?<=[고며나데만니서)\]\d.!?])\s+)(?=(?:다음(?:은|(?:으로|에)? 할 일은|으로는?| 행동은| 단계는| 순서는| 작업은)|남은 (?:일|것|작업)은)\s)|[,;]\s*(?:and\s+)?(?=(?:the )?next(?: up| steps?| action)? is\b)|(?:;|(?<=[)\]\d.!?]))\s+(?=(?:the )?next(?: up| steps?| action)?(?: is\b|[,:]))"#,
         .caseInsensitive

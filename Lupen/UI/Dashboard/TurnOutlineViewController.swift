@@ -2224,7 +2224,7 @@ final class TurnOutlineViewController: NSViewController, NSOutlineViewDataSource
     }
 
     /// Append a `· ↪ "..."` reply-to hint to a Turn header when the prompt
-    /// is a short acknowledgment (`y`, `네`, `ok` …). Returns the input
+    /// is a short acknowledgment (`y`, `yes`, `ok` …). Returns the input
     /// unchanged when no hint applies so every caller can use the result
     /// blindly.
     ///

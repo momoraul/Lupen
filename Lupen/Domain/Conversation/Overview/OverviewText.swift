@@ -42,7 +42,7 @@ enum OverviewText {
         prompt.prefix(600).contains("This session is being continued from a previous conversation")
     }
 
-    /// "ok", "진행해줘", "2" — readable only next to the question it answers.
+    /// "ok", "go ahead", "2" — readable only next to the question it answers.
     static func isShortReply(_ ask: String) -> Bool {
         ShortPromptContextResolver.isShort(ask) || firstMatch(of: shortReply, in: ask) != nil
     }
