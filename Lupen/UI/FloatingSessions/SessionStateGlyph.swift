@@ -36,6 +36,7 @@ struct SessionStateGlyph: View {
     let state: SessionOverview.State
     /// Next to a count of zero. Colour and motion are for sessions that exist.
     var isEmpty = false
+    var isSeen = false
 
     var body: some View {
         Group {
@@ -46,6 +47,9 @@ struct SessionStateGlyph: View {
                 symbol("!", size: 9).foregroundStyle(.secondary).overlay(outline)
             case .working:
                 WorkingRing()
+            case .waiting where isSeen:
+                symbol("!", size: 10).foregroundStyle(Color.session(.waiting))
+                    .overlay(Circle().strokeBorder(Color.session(.waiting).opacity(0.55), lineWidth: 1.25))
             case .waiting:
                 symbol("!", size: 10).foregroundStyle(Color.floatingGlyphText)
                     .background(Circle().fill(Color.session(.waiting)))
@@ -57,7 +61,7 @@ struct SessionStateGlyph: View {
             }
         }
         .frame(width: 14, height: 14)
-        .accessibilityLabel(SessionOverviewWording.stateName(state))
+        .accessibilityLabel(isSeen ? "Waiting, seen" : SessionOverviewWording.stateName(state))
     }
 
     private var outline: some View {

@@ -22,7 +22,8 @@ final class FloatingSessionsModel {
         case off
         /// This version of Lupen comes with a newer plugin.
         case needsUpdate
-        /// The session was opened before the plugin was there.
+        case connecting
+        /// The session did not announce the installed plugin before the timeout.
         case needsReload
         /// The session runs a Claude Code that is too old for the plugin.
         case needsNewerClaude
@@ -58,6 +59,33 @@ final class FloatingSessionsModel {
     private(set) var deliveries: [String: Delivery] = [:]
     var drafts: [String: String] = [:]
     private(set) var titleEdit: TitleEdit?
+
+    /// Local to this window's model. Acknowledging a prompt never sends a
+    /// message or changes the session's actual waiting state.
+    private var seen: [ProviderKind: [String: WaitingItem]] = [:]
+
+    enum WaitingItem: Equatable {
+        case question(exchange: String, step: String?, since: Date, question: ClosingQuestion)
+        case dialog(status: OpenSession.Status, since: Date?, startedAt: Date?)
+
+        init?(_ entry: OpenSessionBoard.Entry) {
+            guard entry.state == .waiting else { return nil }
+            if let overview = entry.overview, case .question(let question) = overview.waiting {
+                self = .question(
+                    exchange: overview.lastAsk.id, step: overview.lastAsk.answer?.stepId,
+                    since: overview.stateSince, question: question
+                )
+            } else {
+                // Some status files omit the timestamp. A new exchange must
+                // still rearm the badge even if we missed the busy state.
+                let session = entry.session
+                self = .dialog(
+                    status: session.status, since: session.statusUpdatedAt ?? entry.overview?.lastAsk.askedAt,
+                    startedAt: session.startedAt
+                )
+            }
+        }
+    }
 
     private var isPointerInside = false
     /// Row order to keep while the user points at the window or reads a
@@ -147,11 +175,24 @@ final class FloatingSessionsModel {
         allEntries?.first { $0.id == expandedId }
     }
 
-    /// The sessions in a state. The hidden ones are counted on their own.
+    func isSeen(_ entry: OpenSessionBoard.Entry) -> Bool {
+        guard let item = seen[entry.session.provider]?[entry.id] else { return false }
+        return item == WaitingItem(entry)
+    }
+
+    func toggleSeen(_ entry: OpenSessionBoard.Entry) {
+        guard let item = WaitingItem(entry),
+              let current = openEntries?.first(where: { $0.scopedSessionId == entry.scopedSessionId }),
+              item == WaitingItem(current) else { return }
+        seen[entry.session.provider, default: [:]][entry.id] = isSeen(entry) ? nil : item
+        justStartedWaiting.remove(entry.id)
+    }
+
+    /// The waiting count includes only unseen prompts. Hidden rows count separately.
     func titles(of state: SessionOverview.State, isHidden: Bool = false) -> [String] {
         let labels = labels
         return (isHidden ? hiddenEntries : entries ?? [])
-            .filter { $0.state == state }.map { labels[$0.id]?.title ?? $0.title }
+            .filter { $0.state == state && !isSeen($0) }.map { labels[$0.id]?.title ?? $0.title }
     }
 
     func toggle(_ id: String) {
@@ -310,6 +351,9 @@ final class FloatingSessionsModel {
     static let highlightDuration: Duration = .seconds(1.6)
 
     func entriesChanged() {
+        if let entries = board.entries {
+            replies.watchForReloads(in: entries.map(\.session))
+        }
         rememberPlaces()
         rememberHidden()
         if let expandedId, let allEntries, !allEntries.contains(where: { $0.id == expandedId }) {
@@ -318,7 +362,18 @@ final class FloatingSessionsModel {
         if let titleEdit, let allEntries, !allEntries.contains(where: { $0.id == titleEdit.id }) {
             finishTitleEdit(nil)
         }
+        pruneSeen(.claudeCode, entries: board.entries)
+        pruneSeen(.codex, entries: codexBoard?.entries)
         highlightNewlyWaiting()
+    }
+
+    /// An unavailable or filtered provider has no listing to reconcile yet.
+    private func pruneSeen(_ provider: ProviderKind, entries: [OpenSessionBoard.Entry]?) {
+        guard let entries, let markers = seen[provider], !markers.isEmpty else { return }
+        let current = Set(entries.filter { isSeen($0) }.map(\.id))
+        if current.count != markers.count {
+            seen[provider] = markers.filter { current.contains($0.key) }
+        }
     }
 
     private func highlightNewlyWaiting() {
@@ -354,7 +409,7 @@ final class FloatingSessionsModel {
         if let version = session.claudeVersion, !ReplyPlugin.supports(claudeVersion: version) {
             return .needsNewerClaude
         }
-        return .needsReload
+        return replies.reloadTimedOut(for: session) ? .needsReload : .connecting
     }
 
     func send(to id: String) async {

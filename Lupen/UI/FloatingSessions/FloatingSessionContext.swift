@@ -93,7 +93,13 @@ struct FloatingSessionContext: View {
                     chapters(list, in: overview)
                 }
             } else {
-                FloatingSessionFacts(entry: entry)
+                HStack {
+                    FloatingSessionFacts(entry: entry)
+                    if entry.state == .waiting {
+                        Spacer(minLength: 0)
+                        FloatingSeenButton(model: model, entry: entry)
+                    }
+                }
                 Divider()
                 header("No earlier work")
             }
@@ -152,7 +158,8 @@ struct FloatingSessionContext: View {
         _ exchange: SessionOverview.Exchange, in overview: SessionOverview, stamp: SessionOverviewWording.TimeStamp?
     ) -> some View {
         FloatingExchange(
-            exchange: exchange, overview: overview, agent: entry.agentName, stamp: stamp
+            exchange: exchange, overview: overview, agent: entry.agentName, stamp: stamp,
+            seenButton: stamp == nil && entry.state == .waiting ? FloatingSeenButton(model: model, entry: entry) : nil
         ) { [model, entry] in await model.text(of: $0, in: entry) }
     }
 
@@ -207,6 +214,36 @@ struct FloatingSessionContext: View {
     }
 }
 
+/// A local reading marker, independent of terminal permissions and replies.
+private struct FloatingSeenButton: View {
+    let model: FloatingSessionsModel
+    let entry: OpenSessionBoard.Entry
+
+    var body: some View {
+        let seen = model.isSeen(entry)
+        let action = seen ? "Mark as Unseen" : "Mark as Seen"
+        Button { model.toggleSeen(entry) } label: {
+            HStack(spacing: 4) {
+                Image(systemName: seen ? "eye.fill" : "eye")
+                ViewThatFits(in: .horizontal) {
+                    Text(seen ? "Seen" : action).fixedSize()
+                    Color.clear.frame(width: 0, height: 0)
+                }
+            }
+            .font(.system(size: 11, weight: .medium))
+            .foregroundStyle(seen ? Color.secondary : Color.primary)
+            .padding(.horizontal, 6)
+            .frame(minHeight: 19)
+            .background(.primary.opacity(0.07), in: Capsule())
+            .contentShape(Capsule())
+        }
+        .buttonStyle(.plain)
+        .help(seen ? "Mark as Unseen" : "Mark as Seen in Lupen without replying or granting permission")
+        .accessibilityLabel(action)
+        .accessibilityHint("Changes the badge only. No reply or approval is sent.")
+    }
+}
+
 // MARK: - One exchange
 
 /// What was asked and answered, and all of the answer once it is opened. The
@@ -217,6 +254,7 @@ private struct FloatingExchange: View {
     let agent: String
     /// nil for the last one.
     let stamp: SessionOverviewWording.TimeStamp?
+    let seenButton: FloatingSeenButton?
     let load: (SessionOverview.Answer) async -> String?
 
     @State private var isOpen = false
@@ -269,6 +307,10 @@ private struct FloatingExchange: View {
                     Text((overview.state == .working ? "since " : "") + SessionOverviewWording.time(overview.stateSince))
                         .monospacedDigit()
                         .foregroundStyle(.secondary)
+                    if let seenButton {
+                        Spacer(minLength: 0)
+                        seenButton
+                    }
                 }
                 .font(.system(size: 11.5))
                 .padding(.leading, FloatingDialogueLine.inset)

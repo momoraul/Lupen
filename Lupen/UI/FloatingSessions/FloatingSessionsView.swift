@@ -395,7 +395,7 @@ private struct FloatingSessionCount: View {
 
     var body: some View {
         let titles = model.titles(of: state, isHidden: isHidden)
-        let name = SessionOverviewWording.stateName(state)
+        let name = state == .waiting ? "Unseen requests" : SessionOverviewWording.stateName(state)
         HStack(spacing: 4) {
             SessionStateGlyph(state: state, isEmpty: titles.isEmpty)
             Text("\(titles.count)")
@@ -541,7 +541,7 @@ private struct FloatingSessionTitle: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 0) {
             HStack(spacing: 7) {
-                SessionStateGlyph(state: entry.state)
+                SessionStateGlyph(state: entry.state, isSeen: model.isSeen(entry))
                 Group {
                     if isEditing, let edit = model.titleEdit {
                         TitleField(initialText: edit.initialText) { model.finishTitleEdit($0) }
@@ -564,8 +564,8 @@ private struct FloatingSessionTitle: View {
                         .fixedSize()
                 }
                 Text(FloatingSessionText.badge(for: entry, now: now))
-                    .font(.system(size: 11, weight: entry.state == .waiting ? .semibold : .regular).monospacedDigit())
-                    .foregroundStyle(Color.session(entry.state))
+                    .font(.system(size: 11, weight: needsAttention ? .semibold : .regular).monospacedDigit())
+                    .foregroundStyle(model.isSeen(entry) ? Color.secondary : Color.session(entry.state))
                     // Shortened in a narrow window, where the title needs half.
                     .lineLimit(1)
             }
@@ -603,6 +603,8 @@ private struct FloatingSessionTitle: View {
         }
     }
 
+    private var needsAttention: Bool { entry.state == .waiting && !model.isSeen(entry) }
+
     private var title: some View {
         HStack(alignment: .firstTextBaseline, spacing: 4) {
             // Stands in for a field that has no value, e.g. no branch.
@@ -610,7 +612,7 @@ private struct FloatingSessionTitle: View {
                 Image(systemName: "folder").font(.system(size: 10)).foregroundStyle(.secondary)
             }
             Text(label?.title ?? entry.title)
-                .font(.system(size: 12.5, weight: entry.state == .waiting ? .bold : .medium))
+                .font(.system(size: 12.5, weight: needsAttention ? .bold : .medium))
                 .lineLimit(1)
                 .truncationMode(label?.titleField == .branch ? .middle : .tail)
         }
@@ -784,8 +786,10 @@ struct FloatingReplyArea: View {
             notice("Replies from here are off.", action: "Set Up…", perform: model.openReplySettings)
         case .needsUpdate:
             notice("The reply plugin needs an update.", action: "Update…", perform: model.openReplySettings)
+        case .connecting:
+            notice("Waiting for the reply plugin to connect…")
         case .needsReload:
-            notice("To reply from here, type /reload-plugins in this session once.")
+            notice("The reply plugin didn’t connect. Type /reload-plugins in this session.")
         case .needsNewerClaude:
             notice("To reply from here, close this session and resume it. It runs an older Claude Code.")
         case .dialogOpen:
