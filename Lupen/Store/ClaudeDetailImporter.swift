@@ -148,18 +148,7 @@ struct ClaudeDetailImporter: Sendable {
         // PKs, so one replayed line was a guaranteed SQLITE_CONSTRAINT:
         // the whole unit threw, stayed `incomplete`, and re-queued on
         // every rescan — the forever-pending sessions in Verify Costs.
-        // First occurrence wins; parents sort before children in
-        // `unit(forSessionRawId:)`, so the authoritative transcript
-        // owns the row and replayed copies drop (also keeps replayed
-        // usage out of the cost sums).
-        var seenEntries = Set<OriginKey>()
-        var seenLinks = Set<OriginKey>()
-        var seenLocators = Set<OriginKey>()
-        for index in parses.indices {
-            parses[index].dropReplayedLines(
-                entrySeen: &seenEntries, linkSeen: &seenLinks, locatorSeen: &seenLocators
-            )
-        }
+        Self.dropReplayedLines(in: &parses)
 
         // Pass 2: assemble the whole unit in one fresh assembler —
         // exactly the legacy semantics (cross-file merge by entry
@@ -299,24 +288,11 @@ struct ClaudeDetailImporter: Sendable {
             )
         }
 
-        /// Drops lines whose identity already appeared earlier in the
-        /// unit (compact-subagent replays). Three independent seen-sets
-        /// — `parentLinks` is a SUPERSET of `entries` (header-only
-        /// lines link too) and `rawLocators` keys on ownerId, so
-        /// filtering all three through one set would orphan link rows.
-        /// `rawParentLinks` is left alone on purpose: it only feeds
-        /// the assembler's graft registry, which upserts — and the 6.6
-        /// lesson is to not hand-prune graft inputs.
-        mutating func dropReplayedLines(
-            entrySeen: inout Set<OriginKey>,
-            linkSeen: inout Set<OriginKey>,
-            locatorSeen: inout Set<OriginKey>
+        /// Header-only lines and raw locators have independent keys.
+        /// Keep all raw parent links for the assembler's graft registry.
+        mutating func dropReplayedReferences(
+            linkSeen: inout Set<OriginKey>, locatorSeen: inout Set<OriginKey>
         ) {
-            entries.removeAll { entry in
-                !entrySeen.insert(
-                    OriginKey(sessionId: entry.sessionId, uuid: entry.uuid)
-                ).inserted
-            }
             parentLinks.removeAll { link in
                 !linkSeen.insert(
                     OriginKey(sessionId: link.sessionId, uuid: link.uuid)
@@ -339,6 +315,32 @@ struct ClaudeDetailImporter: Sendable {
     struct OriginKey: Hashable {
         let sessionId: String
         let uuid: String
+    }
+
+    /// Keep the first transcript, link and locator. A sibling subagent may
+    /// carry the final usage for the very same streamed assistant line.
+    static func dropReplayedLines(in parses: inout [FileParse]) {
+        var origins: [OriginKey: (file: Int, row: Int)] = [:]
+        var links = Set<OriginKey>(), locators = Set<OriginKey>()
+        for index in parses.indices {
+            let entries = parses[index].entries
+            parses[index].entries = []
+            parses[index].entries.reserveCapacity(entries.count)
+            for entry in entries {
+                let key = OriginKey(sessionId: entry.sessionId, uuid: entry.uuid)
+                guard let origin = origins[key] else {
+                    origins[key] = (index, parses[index].entries.count)
+                    parses[index].entries.append(entry)
+                    continue
+                }
+                let first = parses[origin.file].entries[origin.row]
+                guard entry.entryType == .assistant, first.entryType == .assistant,
+                      entry.requestId == first.requestId, entry.usage != nil,
+                      first.usage == nil || isBetter(entry, than: first) else { continue }
+                parses[origin.file].entries[origin.row].adoptUsage(from: entry)
+            }
+            parses[index].dropReplayedReferences(linkSeen: &links, locatorSeen: &locators)
+        }
     }
 
     /// Reads `file` from the line that starts at `offset`, which is number

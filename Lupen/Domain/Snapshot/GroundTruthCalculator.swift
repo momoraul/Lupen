@@ -84,12 +84,23 @@ enum GroundTruthCalculator {
         // those inflate its rank, it wrongly out-ranks a `--resume` superset
         // and steals the replayed requestIds the importer hands the superset —
         // the two owner maps diverge and Verify Costs flags the (mirror-image)
-        // mismatch. Sidechain lines still survive `kept` below: their requestId
-        // is absent from the map, so they stay on their own session (the
-        // importer never re-homes a sidechain row either).
+        // mismatch.
+        // Sidechain replays are ranked separately by their best usage.
         var requestIdsBySession: [String: Set<String>] = [:]
-        for line in usageLines where !line.isSidechain {
-            requestIdsBySession[line.sessionId, default: []].insert(line.requestId ?? line.uuid)
+        var sidechainWinners: [String: Int] = [:]
+        for (index, line) in usageLines.enumerated() {
+            let key = line.requestId ?? line.uuid
+            if !line.isSidechain {
+                requestIdsBySession[line.sessionId, default: []].insert(key)
+            } else if let previous = sidechainWinners[key] {
+                if ranksBelow(usageLines[previous], line) { sidechainWinners[key] = index }
+            } else {
+                sidechainWinners[key] = index
+            }
+        }
+        // A main transcript always takes precedence over a subagent copy.
+        for requests in requestIdsBySession.values {
+            for key in requests { sidechainWinners.removeValue(forKey: key) }
         }
         let inputs = requestIdsBySession.map {
             ClaudeContinuationLineage.SessionInput(
@@ -97,9 +108,14 @@ enum GroundTruthCalculator {
             )
         }
         let owner = ClaudeContinuationLineage.resolve(inputs).ownerByRequestId
-        let kept = owner.isEmpty
-            ? usageLines
-            : usageLines.filter { (owner[$0.requestId ?? $0.uuid] ?? $0.sessionId) == $0.sessionId }
+        let kept = usageLines.filter { line in
+            let key = line.requestId ?? line.uuid
+            if line.isSidechain {
+                guard let winner = sidechainWinners[key] else { return false }
+                return line.sessionId == usageLines[winner].sessionId
+            }
+            return (owner[key] ?? line.sessionId) == line.sessionId
+        }
         let perSession = aggregate(usageLines: kept)
         return GroundTruth.Report(
             provider: .claudeCode,
@@ -268,13 +284,14 @@ enum GroundTruthCalculator {
     ///   2. Within the preferred subset, pick max `outputTokens`.
     ///   3. Ties broken by max `inputTokens` (arbitrary but stable).
     private static func pickFinal(from lines: [GroundTruth.UsageLine]) -> GroundTruth.UsageLine? {
-        guard !lines.isEmpty else { return nil }
-        let preferred = lines.filter { $0.stopReason != nil }
-        let pool = preferred.isEmpty ? lines : preferred
-        return pool.max(by: { a, b in
-            if a.outputTokens != b.outputTokens { return a.outputTokens < b.outputTokens }
-            return a.inputTokens < b.inputTokens
-        })
+        lines.max(by: ranksBelow)
+    }
+
+    private static func ranksBelow(_ a: GroundTruth.UsageLine, _ b: GroundTruth.UsageLine) -> Bool {
+        if (a.stopReason == nil) != (b.stopReason == nil) { return a.stopReason == nil }
+        if a.outputTokens != b.outputTokens { return a.outputTokens < b.outputTokens }
+        if a.inputTokens != b.inputTokens { return a.inputTokens < b.inputTokens }
+        return a.sessionId < b.sessionId
     }
 
     // MARK: - Cost

@@ -174,9 +174,7 @@ enum PricingTable {
     ///     entries said did not exist.
     static let version = 6
 
-    /// The revision of the Codex rows, which changed after `version` while
-    /// every Claude row was still right. The next `version` has to pass this
-    /// number, and then it can go.
+    /// The next global revision must exceed both scoped revisions below.
     /// v7: the over-272K rate counts per request, as OpenAI publishes it for
     ///     GPT-5.6 and GPT-6. One long request had been putting every other
     ///     request of its model in the session on the long rate as well.
@@ -184,8 +182,12 @@ enum PricingTable {
     ///     output, in the cost and in every token total.
     private static let codexVersion = 7
 
-    /// The revision a row of this model is up to date with.
-    static func version(for model: String?) -> Int {
+    /// Older sidechain rows could retain an intermediate usage snapshot.
+    /// Re-read only sessions with affected rows on the next refresh.
+    private static let sidechainVersion = 7
+
+    static func version(for model: String?, isSidechain: Bool = false) -> Int {
+        if isSidechain { return max(version, sidechainVersion) }
         guard let model, !model.hasPrefix("claude-"), !isSyntheticModel(model) else { return version }
         return max(version, codexVersion)
     }

@@ -20,8 +20,8 @@ struct RichEntry: Sendable, Equatable, Codable {
     let requestId: String?
     let messageId: String?
     let model: String?
-    let stopReason: String?
-    let usage: RawEntry.UsageData?
+    private(set) var stopReason: String?
+    private(set) var usage: RawEntry.UsageData?
 
     let blocks: [RichContentBlock]
 
@@ -115,6 +115,12 @@ struct RichEntry: Sendable, Equatable, Codable {
         self.agentId = agentId
         self.isCompactSummary = isCompactSummary
         self.gitBranch = gitBranch
+    }
+
+    /// A replay can finish a streamed response without changing its identity.
+    mutating func adoptUsage(from snapshot: RichEntry) {
+        stopReason = snapshot.stopReason
+        usage = snapshot.usage
     }
 
     func withSessionId(_ newSessionId: String) -> RichEntry {

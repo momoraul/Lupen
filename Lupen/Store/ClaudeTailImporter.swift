@@ -377,11 +377,17 @@ struct ClaudeTailImporter {
     /// A line that is in the session twice counts where it is first: in the
     /// transcript, then in the subagents by path.
     private func dropRepeatedLines(in parses: inout [FileParse], from offset: Int64) throws {
-        var entries: Set<OriginKey> = [], links: Set<OriginKey> = [], locators: Set<OriginKey> = []
+        // A replay can correct usage in a file outside this tail. Only a
+        // whole import can compare all copies and rewrite the owning turn.
+        var billable = Set<String>()
         for index in parses.indices {
+            for entry in parses[index].entries where entry.usage != nil {
+                guard !isStored(entry.uuid, before: offset),
+                      billable.insert(entry.uuid).inserted else { throw NeedsFullImport.subagentMixedIn }
+            }
             parses[index].drop { isStored($0, before: offset) }
-            parses[index].dropReplayedLines(entrySeen: &entries, linkSeen: &links, locatorSeen: &locators)
         }
+        ClaudeDetailImporter.dropReplayedLines(in: &parses)
 
         let inTail = Set(parses[0].entries.map(\.uuid))
         let read = Set(parses.compactMap { sourceByPath[$0.path]?.id })
@@ -393,7 +399,7 @@ struct ClaudeTailImporter {
             for entry in parses[index].entries {
                 guard let owner = subagentLineSource[entry.uuid], !read.contains(owner),
                       let path = pathById[owner] else { continue }
-                guard path < parses[index].path else { throw NeedsFullImport.subagentMixedIn }
+                guard entry.usage == nil, path < parses[index].path else { throw NeedsFullImport.subagentMixedIn }
                 isElsewhere.insert(entry.uuid)
             }
             parses[index].drop(isElsewhere.contains)

@@ -32,7 +32,7 @@ struct SessionCostFinalizer: Sendable {
             return StoreRequestCostUpdate(
                 id: row.id,
                 finalCostUSD: cost?.totalCostUSD,
-                pricingVersion: PricingTable.version(for: row.model),
+                pricingVersion: PricingTable.version(for: row.model, isSidechain: row.isSidechain),
                 costConfidence: CostConfidence.perRequest(model: row.model, cost: cost).rawValue
             )
         }

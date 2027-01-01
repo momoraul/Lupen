@@ -1491,6 +1491,32 @@ extension ProviderStore: VerificationRepository {
 
     // MARK: - Compact / resume lineage
 
+    /// A transcript can contain a second session with no file of its own.
+    /// No import unit will ever promote that shell. Wait for the inventory,
+    /// its carriers and cost finalization before making it verifiable.
+    func completeEmbeddedClaudeSessions() throws -> Bool {
+        try database.pool.write { db in
+            try db.execute(sql: """
+                UPDATE sessions AS s SET detail_state = 'complete'
+                WHERE s.detail_state = 'partial' AND s.id GLOB 'claudeCode:*'
+                  AND NOT EXISTS (SELECT 1 FROM source_files WHERE session_raw_id = s.raw_id)
+                  AND NOT EXISTS (SELECT 1 FROM source_files WHERE parse_state != 'imported')
+                  AND NOT EXISTS (
+                      SELECT 1 FROM requests WHERE session_id = s.id AND pricing_version IS NULL
+                  )
+                  AND EXISTS (
+                      SELECT 1 FROM raw_locators l
+                      JOIN source_files f ON f.id = l.source_file_id
+                      LEFT JOIN sessions carrier ON carrier.id = 'claudeCode:' || f.session_raw_id
+                      WHERE l.session_id = s.id
+                      GROUP BY l.session_id
+                      HAVING COUNT(*) = SUM(carrier.detail_state IS 'complete')
+                  )
+                """)
+            return db.changesCount > 0
+        }
+    }
+
     /// Per-session billable requestId sets from `request_membership` (the
     /// full pre-dedup file membership). Every session is a lineage candidate
     /// now — any two can share a replayed requestId regardless of
@@ -1934,31 +1960,10 @@ extension ProviderStore: ImportWriting {
     private static func insert(_ row: PayloadRow, sourceId: Int64, db: Database) throws {
         switch row {
         case .request(let request):
-            // `requests.id` is the bare requestId, globally unique by design:
-            // each billable request is one row, so `SUM(requests)` totals
-            // count it once. Compact-continuation sessions replay a prior
-            // session's transcript verbatim — the SAME requestIds appear in
-            // multiple session files, each a separate import unit. A plain
-            // INSERT threw `UNIQUE constraint failed: requests.id` on the
-            // second unit, parking the whole (clean) unit as `failed`.
-            //
-            // The row keeps a single `source_file_id` whose deletion CASCADEs.
-            // On a CONFLICT we must RE-BIND that owner to the importing file:
-            // a replayed requestId's one row would otherwise stay pinned to
-            // whichever file imported it first, and when THAT file is later
-            // re-indexed (file-watch touch) its cascade deletes the row while
-            // every other carrier just `DO NOTHING`s — so the row vanishes
-            // even though a live file still carries it, and the per-file
-            // `request_membership` (PK per source) drifts ahead of `requests`
-            // (Verify Costs then flags the gap as missing billable requestIds).
-            // Re-binding `source_file_id = excluded` keeps the row tied to a
-            // file whose payload still contains it, so a later cascade always
-            // re-creates it. Only the owner moves — session_id / tokens / cost
-            // stay put and the idle lineage re-home + finalizer reconcile them
-            // (the content sessionId is identical across replays, so the row's
-            // session was never wrong; only its lifecycle was fragile). Single-
-            // count is preserved (still one row); clean imports never CONFLICT,
-            // so this is a no-op there.
+            // Main transcript replays transfer provenance to the last carrier.
+            // Membership and the idle lineage resolver reconcile their content.
+            // Sidechains have no lineage membership. Keep the best snapshot and
+            // its source together, breaking exact ties by session ID.
             try db.executeCached(
                 sql: """
                     INSERT INTO requests (
@@ -1969,7 +1974,22 @@ extension ProviderStore: ImportWriting {
                         cache_creation_ephemeral_1h, cache_creation_ephemeral_5m,
                         provisional_cost_usd, final_cost_usd, pricing_version, cost_confidence
                     ) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)
-                    ON CONFLICT(id) DO UPDATE SET source_file_id = excluded.source_file_id
+                    ON CONFLICT(id) DO UPDATE SET
+                        session_id = excluded.session_id, source_file_id = excluded.source_file_id,
+                        timestamp = excluded.timestamp, model = excluded.model, message_id = excluded.message_id,
+                        parent_uuid = excluded.parent_uuid, is_sidechain = excluded.is_sidechain,
+                        speed = excluded.speed, stop_reason = excluded.stop_reason,
+                        input_tokens = excluded.input_tokens, output_tokens = excluded.output_tokens,
+                        reasoning_output_tokens = excluded.reasoning_output_tokens,
+                        cache_creation_input_tokens = excluded.cache_creation_input_tokens,
+                        cache_read_input_tokens = excluded.cache_read_input_tokens,
+                        cache_creation_ephemeral_1h = excluded.cache_creation_ephemeral_1h,
+                        cache_creation_ephemeral_5m = excluded.cache_creation_ephemeral_5m,
+                        provisional_cost_usd = excluded.provisional_cost_usd, final_cost_usd = excluded.final_cost_usd,
+                        pricing_version = excluded.pricing_version, cost_confidence = excluded.cost_confidence
+                    WHERE requests.is_sidechain AND (NOT excluded.is_sidechain OR
+                        (excluded.stop_reason IS NOT NULL, excluded.output_tokens, excluded.input_tokens, excluded.session_id)
+                        >= (requests.stop_reason IS NOT NULL, requests.output_tokens, requests.input_tokens, requests.session_id))
                     """,
                 arguments: [
                     request.id, request.sessionId, sourceId, request.timestamp,
@@ -1982,6 +2002,14 @@ extension ProviderStore: ImportWriting {
                     request.pricingVersion, request.costConfidence
                 ]
             )
+            if !request.isSidechain && db.changesCount == 0 {
+                // A replay between two main transcripts keeps its tokens until
+                // lineage resolution. Move the cascade owner to the live copy.
+                try db.executeCached(
+                    sql: "UPDATE requests SET source_file_id = ? WHERE id = ?",
+                    arguments: [sourceId, request.id]
+                )
+            }
         case .turn(let turn):
             try db.executeCached(
                 sql: """
@@ -2189,9 +2217,23 @@ extension ProviderStore: ImportWriting {
                 let chunk = Array(paths[index..<min(index + chunkSize, paths.count)])
                 let placeholders = Array(repeating: "?", count: chunk.count).joined(separator: ",")
                 let arguments = StatementArguments(chunk.map { $0 as DatabaseValueConvertible? })
-                // A request in several files is a row of the one imported
-                // last, and goes with it. The others have to be read again,
-                // as a whole.
+                // Sidechain carriers are deliberately absent from membership.
+                // Recover surviving copies from steps before the cascade. Only
+                // scan steps when a removed file actually owns sidechain rows.
+                let sidechainIDs = """
+                    SELECT r.id FROM source_files gone JOIN requests r ON r.source_file_id = gone.id
+                    WHERE gone.path IN (\(placeholders)) AND r.is_sidechain
+                    """
+                if try Bool.fetchOne(db, sql: "SELECT EXISTS (\(sidechainIDs))", arguments: arguments) == true {
+                    try db.execute(
+                        sql: """
+                            UPDATE source_files SET parse_state = 'metadata', line_count = NULL, imported_at = NULL
+                            WHERE id IN (SELECT source_file_id FROM steps WHERE request_id IN (\(sidechainIDs)))
+                            """,
+                        arguments: arguments
+                    )
+                }
+                // Requeue surviving main transcripts through their membership.
                 try db.execute(
                     sql: """
                         UPDATE source_files SET parse_state = 'metadata', line_count = NULL, imported_at = NULL
@@ -2567,14 +2609,14 @@ extension ProviderStore: ImportWriting {
     }
 
     private static let priceColumns = """
-        model, speed, pricing_version, cost_confidence IS '\(CostConfidence.unavailable.rawValue)' AS lacks_cost
+        model, speed, is_sidechain, pricing_version, cost_confidence IS '\(CostConfidence.unavailable.rawValue)' AS lacks_cost
         """
 
     /// Priced before its model's price changed, or before it had one.
     private static func isPriceStale(_ row: Row) -> Bool {
         let model: String? = row["model"]
         let version: Int? = row["pricing_version"]
-        if version != PricingTable.version(for: model) { return true }
+        if version != PricingTable.version(for: model, isSidechain: row["is_sidechain"]) { return true }
         guard let model, row["lacks_cost"] else { return false }
         return PricingTable.canPrice(model: model, speed: row["speed"])
     }

@@ -98,6 +98,8 @@ final class ProviderIndexCoordinator: @unchecked Sendable {
         /// (user prompts kept, non-user body clipped). Overridable so the
         /// safety floor can be tuned per environment rather than baked in.
         var oversizedPieceByteThreshold: Int64 = CodexDetailImporter.defaultOversizedPieceByteThreshold
+        /// Include stale costs in the initial queue for one-shot consumers.
+        var refreshStaleCosts = false
         var livePace = LiveChanges.Pace()
         init() {}
     }
@@ -346,7 +348,10 @@ final class ProviderIndexCoordinator: @unchecked Sendable {
             }
 
             let sources = try store.allSourceFiles()
-            let pendingUnits = enqueueUnits(from: sources, generation: generation)
+            let stale = configuration.refreshStaleCosts
+                ? try Set(store.sessionIdsWithStaleCosts().map { ProviderScopedID.rawID(from: $0) })
+                : []
+            let pendingUnits = enqueueUnits(from: sources, generation: generation, stale: stale)
             prioritizeQueued(owning: touchedPaths, in: sources)
             followRecentFiles(among: sources, generation: generation)
             let coverage = try store.coverage()
@@ -601,7 +606,9 @@ final class ProviderIndexCoordinator: @unchecked Sendable {
 
     /// Splits non-imported sources into today/backfill unit queues,
     /// newest first within each. Returns the number of queued units.
-    private func enqueueUnits(from sources: [StoreSourceFile], generation: UInt64) -> Int {
+    private func enqueueUnits(
+        from sources: [StoreSourceFile], generation: UInt64, stale: Set<String> = []
+    ) -> Int {
         let startOfToday = configuration.calendar.startOfDay(for: Date())
 
         struct Candidate {
@@ -620,8 +627,13 @@ final class ProviderIndexCoordinator: @unchecked Sendable {
             switch sourceFile.parseState {
             case .pending, .metadata, .incomplete:
                 candidate.needsImport = true
-            case .imported, .failed:
-                break   // failed = unreadable meta; rescan owns retries
+            case .imported:
+                if stale.contains(sessionRawId),
+                   source.provider != .codex || !CodexSessionDiscovery.isCompressed(sourceFile.path) {
+                    candidate.needsImport = true
+                }
+            case .failed:
+                break   // Unreadable metadata is retried by the scanner.
             }
             candidates[sessionRawId] = candidate
         }
