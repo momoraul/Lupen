@@ -71,7 +71,7 @@ struct StatuslineSettingsSection: View {
             case .confirmDisconnect:
                 return Alert(
                     title: Text("Disconnect statusline?"),
-                    message: Text("Lupen will stop collecting 5-hour limit data and your Claude Code settings will be restored from backup. Collected samples are kept (delete them with Reset…)."),
+                    message: Text("Lupen will stop collecting 5-hour limit data and put your previous statusline back. Your other Claude Code settings stay as they are. Collected samples are kept (delete them with Reset…)."),
                     primaryButton: .destructive(Text("Disconnect")) {
                         do {
                             try service.disconnect(deletingSamples: false)

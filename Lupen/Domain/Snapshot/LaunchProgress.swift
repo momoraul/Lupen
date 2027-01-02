@@ -47,6 +47,10 @@ struct LaunchProgress: Sendable, Equatable {
     var pendingUnits: Int = 0
     var processedUnits: Int = 0
 
+    /// The index was already whole and is only catching up with sessions in
+    /// use. Goes on all day while they work, so the sidebar leaves it out.
+    var isRoutineUpdate = false
+
     /// Time the current phase was entered. Callers must reset this on
     /// every phase transition.
     var startedAt: Date = Date()

@@ -7,10 +7,19 @@ import SwiftUI
 @MainActor
 final class ReportsWindowController: NSWindowController, NSWindowDelegate {
 
+    /// V2 so that a smaller frame saved under the first name (740×520) does not
+    /// override the default size.
+    static let defaultFrameAutosaveName = "ReportsWindowV2"
+
     private let store: AppStateStore
     private let sampleStore: RateLimitSampleStore?
+    private let model = ReportsModel()
 
-    init(store: AppStateStore, sampleStore: RateLimitSampleStore? = nil) {
+    init(
+        store: AppStateStore,
+        sampleStore: RateLimitSampleStore? = nil,
+        frameAutosaveName: String? = defaultFrameAutosaveName
+    ) {
         self.store = store
         self.sampleStore = sampleStore
 
@@ -18,8 +27,9 @@ final class ReportsWindowController: NSWindowController, NSWindowDelegate {
         // threshold ~882pt: LazyVGrid `adaptive(minimum: 132)` × 6 +
         // 5×10 spacing + 40 horizontal padding) with the hero chart
         // (280pt) plus header/footer fitting without clipping.
+        let size = NSSize(width: 920, height: 600)
         let window = NSWindow(
-            contentRect: NSRect(x: 0, y: 0, width: 920, height: 600),
+            contentRect: NSRect(origin: .zero, size: size),
             styleMask: [.titled, .closable, .miniaturizable, .resizable],
             backing: .buffered,
             defer: false
@@ -27,29 +37,34 @@ final class ReportsWindowController: NSWindowController, NSWindowDelegate {
         window.title = "Reports"
         window.titlebarAppearsTransparent = false
         window.isReleasedWhenClosed = false
-        window.center()
-        // V2 autosave key so existing users' saved smaller frames
-        // (740×520) don't override the new default. After one resize
-        // the V2 key takes over and restores that size next launch.
-        window.setFrameAutosaveName("ReportsWindowV2")
 
         super.init(window: window)
         window.delegate = self
 
         let root = ReportsView(
             store: store,
+            model: model,
             sampleStore: sampleStore
         ) { [weak self] in
             self?.close()
         }
         let hosting = NSHostingController(rootView: root)
         window.contentViewController = hosting
+        if !window.restoreFrame(autosaveName: frameAutosaveName) {
+            window.setContentSize(size)
+            window.center()
+        }
     }
 
     @available(*, unavailable)
     required init?(coder: NSCoder) { fatalError() }
 
     func show() {
+        model.isWindowOpen = true
         window?.bringToFront()
+    }
+
+    func windowWillClose(_ notification: Notification) {
+        model.isWindowOpen = false
     }
 }

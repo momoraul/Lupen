@@ -157,7 +157,8 @@ protocol ImportWriting: Sendable {
     func allSourceFiles() throws -> [StoreSourceFile]
 
     /// Deletes source rows by path, cascading every row they own.
-    /// Called for sources whose file vanished from disk.
+    /// Called for sources whose file vanished from disk. Files that share
+    /// requests with them become due for a full import.
     func deleteSources(paths: [String]) throws
 
     /// Upserts session shells written by detail imports. Detail columns
@@ -199,6 +200,22 @@ protocol ImportWriting: Sendable {
         isCancelled: () -> Bool
     ) throws -> Bool
 
+    /// nil when the index has no such session.
+    func importedSession(rawId: String) throws -> StoreImportedSession?
+
+    /// The parent of each of these lines that has one.
+    func parents(of uuids: Set<String>, sessionId: String) throws -> [String: String]
+
+    /// The lines that name one of these as their parent.
+    func children(of uuids: Set<String>, sessionId: String) throws -> Set<String>
+
+    /// Puts the end of a session in place of what the index has from there
+    /// on, in one transaction. False, with nothing written, when one of its
+    /// requests is stored for another file of the session as well: which of
+    /// the two counts takes both files to tell. False as well when the index
+    /// no longer knows the transcript.
+    func replaceTail(_ tail: StoreSessionTail) throws -> Bool
+
     func setSourceParseState(path: String, state: StoreParseState) throws
 
     func sourceFile(path: String) throws -> StoreSourceFile?
@@ -212,9 +229,10 @@ protocol ImportWriting: Sendable {
     func applyRequestCostFinalization(_ updates: [StoreRequestCostUpdate]) throws
 
     /// Sessions whose request rows were finalized against a different
-    /// pricing-table revision (or never finalized) — the background
-    /// recompute work list after a `PricingTable.version` bump.
-    func sessionIdsWithStaleCosts(pricingVersion: Int) throws -> [String]
+    /// pricing-table revision (or never finalized), and those with a row
+    /// left without a cost that the table can price by now — the background
+    /// recompute work list after a rates change.
+    func sessionIdsWithStaleCosts() throws -> [String]
 
     /// Sources modified at/after `date` that still await import
     /// (pending/metadata/incomplete). Zero ⇒ the range's numbers are

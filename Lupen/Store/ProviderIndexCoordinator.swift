@@ -51,6 +51,9 @@ enum ProviderIndexEvent: Sendable {
     /// Metadata scan finished — session shells are queryable, the
     /// sidebar can render, and `pendingUnits` detail imports were queued.
     case metadataScanCompleted(provider: ProviderKind, pendingUnits: Int, coverage: StoreCoverage)
+    /// Sessions that were already listed changed, and `pendingUnits` of them
+    /// were queued. The shells are the same as before.
+    case liveChangesQueued(provider: ProviderKind, pendingUnits: Int)
     /// One atomic unit landed; affected scoped session id + fresh
     /// coverage for invalidation-by-event (sidebar row, open
     /// conversation, today cost).
@@ -95,6 +98,9 @@ final class ProviderIndexCoordinator: @unchecked Sendable {
         /// (user prompts kept, non-user body clipped). Overridable so the
         /// safety floor can be tuned per environment rather than baked in.
         var oversizedPieceByteThreshold: Int64 = CodexDetailImporter.defaultOversizedPieceByteThreshold
+        /// Include stale costs in the initial queue for one-shot consumers.
+        var refreshStaleCosts = false
+        var livePace = LiveChanges.Pace()
         init() {}
     }
 
@@ -121,6 +127,15 @@ final class ProviderIndexCoordinator: @unchecked Sendable {
     private var todayQueue: [String] = []
     private var backfillQueue: [String] = []
     private var pendingIds: Set<String> = []
+    private var live = LiveChanges()
+    private var scheduledPass: Date?
+    /// What the last scan found, by path. nil unless that scan was complete:
+    /// changed files can only be looked at alone when the rest is known.
+    private var inventory: [String: FileDiscovery.DiscoveredFile]?
+    /// Both are touched on `queue` only.
+    private lazy var recentFiles = RecentFiles(window: configuration.livePace.recentWindow)
+    /// The generation that the next look at them belongs to.
+    private var scheduledRecentCheck: UInt64?
     private let idleGroup = DispatchGroup()
     /// 5.2b: consecutive scan/unit failures classified as storage
     /// failures (vanished/corrupt DB file, foreign rebuild of the same
@@ -129,6 +144,8 @@ final class ProviderIndexCoordinator: @unchecked Sendable {
     /// underneath the pool and rescans.
     private var consecutiveStorageFailures = 0
     private let storageFailureRecoveryThreshold = 3
+    /// When to look for space again. nil unless the disk was full.
+    private var fullDiskRetry: Date?
 
     init(source: ProviderIndexSource, store: ProviderStore) {
         self.source = source
@@ -137,6 +154,9 @@ final class ProviderIndexCoordinator: @unchecked Sendable {
             label: "io.lupen.provider-index.\(source.provider.rawValue)",
             qos: .utility
         )
+        // A Codex session is read as a whole each time. Gigabytes take
+        // minutes, so the usual limit would not let it rest for long enough.
+        if case .codex = source { configuration.livePace.longestRest = 600 }
     }
 
     // MARK: - Lifecycle
@@ -156,13 +176,8 @@ final class ProviderIndexCoordinator: @unchecked Sendable {
             todayQueue.removeAll()
             backfillQueue.removeAll()
             pendingIds.removeAll()
-            let generation = lifecycleGeneration
-            let requestId = latestMetadataScanRequestId
-            idleGroup.enter()
-            queue.async { [weak self] in
-                defer { self?.idleGroup.leave() }
-                self?.scanAndEnqueue(generation: generation, requestId: requestId)
-            }
+            forgetLiveChanges()
+            queueLatestScan()
         }
     }
 
@@ -171,17 +186,34 @@ final class ProviderIndexCoordinator: @unchecked Sendable {
     /// Same generation — in-flight units keep running.
     func requestRescan() {
         withState {
-            guard isRunning else { return }
-            latestMetadataScanRequestId &+= 1
-            pendingMetadataScanRequests += 1
-            hasCompleteMetadataScan = false
-            let generation = lifecycleGeneration
-            let requestId = latestMetadataScanRequestId
-            idleGroup.enter()
-            queue.async { [weak self] in
-                defer { self?.idleGroup.leave() }
-                self?.scanAndEnqueue(generation: generation, requestId: requestId)
-            }
+            live.endAllRests(now: Date())
+            enqueueFullScan()
+        }
+    }
+
+    /// Call with `stateLock` held.
+    private func enqueueFullScan() {
+        guard isRunning else { return }
+        latestMetadataScanRequestId &+= 1
+        pendingMetadataScanRequests += 1
+        hasCompleteMetadataScan = false
+        queueLatestScan()
+    }
+
+    /// Call with `stateLock` held.
+    ///
+    /// While the Mac is busy, macOS holds back the file access of low priority
+    /// work. Listing the folder then takes minutes instead of a second, and no
+    /// session is imported in the meantime. Codex scans at every change, which
+    /// is too often for more than low priority.
+    private func queueLatestScan() {
+        let generation = lifecycleGeneration
+        let requestId = latestMetadataScanRequestId
+        let qos: DispatchQoS = if case .claude = source { .default } else { .utility }
+        idleGroup.enter()
+        queue.async(qos: qos, flags: .enforceQoS) { [weak self] in
+            defer { self?.idleGroup.leave() }
+            self?.scanAndEnqueue(generation: generation, requestId: requestId)
         }
     }
 
@@ -219,6 +251,7 @@ final class ProviderIndexCoordinator: @unchecked Sendable {
             todayQueue.removeAll()
             backfillQueue.removeAll()
             pendingIds.removeAll()
+            forgetLiveChanges()
         }
     }
 
@@ -289,17 +322,14 @@ final class ProviderIndexCoordinator: @unchecked Sendable {
             if supersededCurrentGeneration { pump() }
             return
         }
+        let touchedPaths: Set<String> = withState { live.paths }
         do {
             let inventoryComplete: Bool
             switch source {
             case .claude(let projectsDirectory):
-                inventoryComplete = try ClaudeMetadataScanner(writer: store)
-                    .scan(projectsDirectory: projectsDirectory)
-                    .inventoryComplete
+                inventoryComplete = try scanClaude(projectsDirectory, generation: generation)
             case .codex(let codexHome):
-                inventoryComplete = try CodexMetadataScanner(writer: store)
-                    .scan(codexHome: codexHome)
-                    .inventoryComplete
+                inventoryComplete = try scanCodex(codexHome, generation: generation)
             }
             guard inventoryComplete else {
                 guard let sink = metadataScanEventSink(
@@ -312,12 +342,18 @@ final class ProviderIndexCoordinator: @unchecked Sendable {
                     sessionRawId: "(metadata-scan)",
                     message: "Source inventory could not be scanned completely."
                 ))
+                withState { schedulePass() }
                 pump()
                 return
             }
 
             let sources = try store.allSourceFiles()
-            let pendingUnits = enqueueUnits(from: sources, generation: generation)
+            let stale = configuration.refreshStaleCosts
+                ? try Set(store.sessionIdsWithStaleCosts().map { ProviderScopedID.rawID(from: $0) })
+                : []
+            let pendingUnits = enqueueUnits(from: sources, generation: generation, stale: stale)
+            prioritizeQueued(owning: touchedPaths, in: sources)
+            followRecentFiles(among: sources, generation: generation)
             let coverage = try store.coverage()
             guard let sink = metadataScanEventSink(
                 generation: generation,
@@ -329,7 +365,9 @@ final class ProviderIndexCoordinator: @unchecked Sendable {
                 pendingUnits: pendingUnits,
                 coverage: coverage
             ))
+            withState { schedulePass() }
         } catch {
+            withState { inventory = nil }
             guard let sink = metadataScanEventSink(
                 generation: generation,
                 requestId: requestId,
@@ -345,9 +383,232 @@ final class ProviderIndexCoordinator: @unchecked Sendable {
         pump()
     }
 
+    private func scanClaude(_ projectsDirectory: URL, generation: UInt64) throws -> Bool {
+        defer { withState { self.live.didLook() } }
+        let now = Date()
+        let live: LiveChanges = withState {
+            self.live.didStartFullScan(now: now)
+            return self.live
+        }
+        let discovery = FileDiscovery().discoverJSONLFilesWithDiagnostics(in: projectsDirectory)
+        let summary = try ClaudeMetadataScanner(writer: store).scan(
+            discovery, under: projectsDirectory, isResting: { live.isResting($0, now: now) }
+        )
+        let files = Dictionary(
+            discovery.files.map { ($0.url.standardizedFileURL.path, $0) }, uniquingKeysWith: { $1 }
+        )
+        withState {
+            guard lifecycleGeneration == generation else { return }
+            inventory = summary.inventoryComplete ? files : nil
+            self.live.add(summary.restingPaths)
+        }
+        return summary.inventoryComplete
+    }
+
+    /// Codex groups files by facts of the whole set. So there is no
+    /// `inventory` to look at changed files alone with: every pass ends up
+    /// here.
+    private func scanCodex(_ codexHome: URL, generation: UInt64) throws -> Bool {
+        defer { withState { self.live.didLook() } }
+        let now = Date()
+        let live: LiveChanges = withState {
+            self.live.didStartFullScan(now: now)
+            return self.live
+        }
+        let summary = try CodexMetadataScanner(writer: store).scan(
+            codexHome: codexHome, isResting: { live.isResting($0, now: now) }
+        )
+        withState {
+            guard lifecycleGeneration == generation else { return }
+            self.live.add(summary.restingPaths)
+        }
+        return summary.inventoryComplete
+    }
+
+    // MARK: - Live changes
+
+    /// The watcher saw these files change. `filesCameOrWent` also stands for
+    /// events that were lost.
+    func noteChanges(paths: Set<String>, filesCameOrWent: Bool) {
+        // A workflow keeps a log next to its transcripts. The index has no
+        // use for it, and would take it for a new file every time.
+        let transcripts = paths.filter {
+            !FileDiscovery.isNonTranscriptWorkflowJSONL(URL(fileURLWithPath: $0))
+        }
+        withState {
+            live.add(transcripts)
+            if filesCameOrWent { live.requireFullScan() }
+            if case .claude = source, inventory == nil { live.requireFullScan() }
+            schedulePass()
+        }
+    }
+
+    /// Imports what this session changed while it was resting.
+    func endRest(sessionRawId: String) {
+        let generation = withState {
+            live.endRest(sessionRawId, now: Date())
+            schedulePass()
+            return lifecycleGeneration
+        }
+        // The event for its last change may still be on its way.
+        queue.async { [weak self] in self?.lookAtFiles(ofSession: sessionRawId, generation: generation) }
+        // A turn that starts is known a moment before its prompt is written.
+        queue.asyncAfter(deadline: .now() + configuration.livePace.recentCheckInterval) { [weak self] in
+            self?.lookAtFiles(ofSession: sessionRawId, generation: generation)
+        }
+    }
+
+    func endAllRests() {
+        withState {
+            live.endAllRests(now: Date())
+            schedulePass()
+        }
+    }
+
+    /// Sessions whose files hold more than the index does.
+    func sessionsAwaitingImport() throws -> Set<String> {
+        let changed = withState { live.unregistered }
+        return Set(try store.allSourceFiles().lazy.filter { source in
+            changed.contains(source.path) || [.pending, .metadata, .incomplete].contains(source.parseState)
+        }.compactMap(\.sessionRawId))
+    }
+
+    /// Call with `stateLock` held.
+    private func forgetLiveChanges() {
+        live = LiveChanges(pace: configuration.livePace)
+        scheduledPass = nil
+        inventory = nil
+        fullDiskRetry = nil
+    }
+
+    /// Call with `stateLock` held.
+    private func schedulePass() {
+        guard isRunning, let next = live.nextPass(now: Date()) else { return }
+        if let scheduledPass, scheduledPass <= next { return }
+        scheduledPass = next
+        let generation = lifecycleGeneration
+        // Wall time goes on while the Mac sleeps, like the dates it is from.
+        queue.asyncAfter(wallDeadline: .now() + max(0, next.timeIntervalSinceNow)) { [weak self] in
+            self?.runPass(scheduledFor: next, generation: generation)
+        }
+    }
+
+    private func runPass(scheduledFor time: Date, generation: UInt64) {
+        defer { withState { live.didLook() } }
+        let changed: [String: FileDiscovery.DiscoveredFile]? = withState {
+            guard isRunning, lifecycleGeneration == generation, scheduledPass == time else { return nil }
+            scheduledPass = nil
+            // A full scan is on its way and looks at all of it.
+            guard pendingMetadataScanRequests == 0, fullDiskRetry == nil else { return nil }
+            let now = Date()
+            guard !live.isFullScanDue(now: now) else {
+                enqueueFullScan()
+                return nil
+            }
+            let due = live.takeDue(now: now)
+            let files = (inventory ?? [:]).filter { due.contains($0.key) }
+            guard files.count == due.count else {
+                live.add(due)
+                enqueueFullScan()
+                return nil
+            }
+            return files
+        }
+        guard let changed else { return }
+        do {
+            let summary = try ClaudeMetadataScanner(writer: store).scan(changed: Array(changed.values))
+            guard summary.inventoryComplete else {
+                // One of them is gone.
+                withState {
+                    live.add(Set(changed.keys))
+                    enqueueFullScan()
+                }
+                return
+            }
+            if summary.newSources + summary.changedSources > 0 {
+                let sources = try store.allSourceFiles()
+                let pendingUnits = enqueueUnits(from: sources, generation: generation)
+                prioritizeQueued(owning: Set(changed.keys), in: sources)
+                followRecentFiles(among: sources, generation: generation)
+                if pendingUnits > 0, isCurrent(generation) {
+                    emit(.liveChangesQueued(provider: source.provider, pendingUnits: pendingUnits))
+                }
+                pump()
+            }
+            withState { schedulePass() }
+        } catch {
+            guard isCurrent(generation) else { return }
+            withState {
+                inventory = nil
+                hasCompleteMetadataScan = false
+            }
+            emit(.unitFailed(
+                provider: source.provider,
+                sessionRawId: "(metadata-scan)",
+                message: String(describing: error)
+            ))
+            noteFailureAndRecoverIfPersistent(error, generation: generation)
+            pump()
+        }
+    }
+
+    // MARK: - Changes without events
+
+    private func followRecentFiles(among sources: [StoreSourceFile], generation: UInt64) {
+        guard case .claude = source else { return }
+        recentFiles.follow(sources, now: Date())
+        scheduleRecentCheck(generation: generation)
+    }
+
+    private func scheduleRecentCheck(generation: UInt64) {
+        guard !recentFiles.fingerprints.isEmpty, scheduledRecentCheck != generation, isCurrent(generation) else {
+            return
+        }
+        scheduledRecentCheck = generation
+        queue.asyncAfter(deadline: .now() + configuration.livePace.recentCheckInterval) { [weak self] in
+            guard let self, scheduledRecentCheck == generation else { return }
+            scheduledRecentCheck = nil
+            lookAtRecentFiles(generation: generation)
+        }
+    }
+
+    private func lookAtRecentFiles(generation: UInt64) {
+        guard isCurrent(generation) else { return }
+        // nil: a full scan is on its way and looks at all of it.
+        if let inventory = withState({ inventory }) {
+            let found = recentFiles.look(isKnown: { inventory[$0] != nil }, now: Date())
+            withState {
+                live.add(found.changed)
+                if found.hasNewFile { live.requireFullScan() }
+                schedulePass()
+            }
+        }
+        scheduleRecentCheck(generation: generation)
+    }
+
+    private func lookAtFiles(ofSession sessionRawId: String, generation: UInt64) {
+        guard case .claude(let projects) = source, isCurrent(generation),
+              let sources = try? store.sourceFiles(sessionRawId: sessionRawId) else { return }
+        recentFiles.add(sources)
+        if sources.isEmpty, let path = FileDiscovery().transcriptPath(ofSession: sessionRawId, in: projects) {
+            withState { if inventory?[path] == nil { live.requireFullScan() } }
+        }
+        lookAtRecentFiles(generation: generation)
+    }
+
+    /// Puts the sessions that just changed ahead of the backlog.
+    private func prioritizeQueued(owning paths: Set<String>, in sources: [StoreSourceFile]) {
+        let owners = Set(sources.lazy.filter { paths.contains($0.path) }.compactMap(\.sessionRawId))
+        for sessionRawId in withState({ owners.intersection(pendingIds) }).sorted() {
+            prioritize(sessionRawId: sessionRawId)
+        }
+    }
+
     /// Splits non-imported sources into today/backfill unit queues,
     /// newest first within each. Returns the number of queued units.
-    private func enqueueUnits(from sources: [StoreSourceFile], generation: UInt64) -> Int {
+    private func enqueueUnits(
+        from sources: [StoreSourceFile], generation: UInt64, stale: Set<String> = []
+    ) -> Int {
         let startOfToday = configuration.calendar.startOfDay(for: Date())
 
         struct Candidate {
@@ -366,8 +627,13 @@ final class ProviderIndexCoordinator: @unchecked Sendable {
             switch sourceFile.parseState {
             case .pending, .metadata, .incomplete:
                 candidate.needsImport = true
-            case .imported, .failed:
-                break   // failed = unreadable meta; rescan owns retries
+            case .imported:
+                if stale.contains(sessionRawId),
+                   source.provider != .codex || !CodexSessionDiscovery.isCompressed(sourceFile.path) {
+                    candidate.needsImport = true
+                }
+            case .failed:
+                break   // Unreadable metadata is retried by the scanner.
             }
             candidates[sessionRawId] = candidate
         }
@@ -462,6 +728,19 @@ final class ProviderIndexCoordinator: @unchecked Sendable {
             // Unit-scoped fetch (5.7): the full-table fetch here made
             // import throughput quadratic in source count.
             let sources = try store.sourceFiles(sessionRawId: sessionRawId)
+            let started = Date()
+            var readTailOnly = false
+            defer {
+                withState {
+                    if lifecycleGeneration == generation {
+                        live.rest(
+                            sessionRawId, paths: sources.map(\.path), importedSince: started,
+                            tailOnly: readTailOnly, now: Date()
+                        )
+                        schedulePass()
+                    }
+                }
+            }
             switch source {
             case .claude:
                 var importerConfiguration = ClaudeDetailImporter.Configuration()
@@ -469,12 +748,13 @@ final class ProviderIndexCoordinator: @unchecked Sendable {
                 let importer = ClaudeDetailImporter(
                     writer: store, configuration: importerConfiguration
                 )
-                try importer.importUnit(
+                let outcome = try importer.importUnit(
                     ClaudeImportUnit.unit(
                         forSessionRawId: sessionRawId, projectPath: nil, sources: sources
                     ),
                     isCancelled: isCancelled
                 )
+                readTailOnly = outcome.tailOffset != nil
             case .codex(let codexHome):
                 var importerConfiguration = CodexDetailImporter.Configuration()
                 importerConfiguration.writeBatchRowLimit = configuration.writeBatchRowLimit
@@ -513,7 +793,10 @@ final class ProviderIndexCoordinator: @unchecked Sendable {
             // existing "rescan owns retries" contract. Cancellation is
             // NOT an error path (G13) — cancelled sources stay
             // `incomplete` and re-queue freely.
-            try? store.markUnimportedSourcesFailed(sessionRawId: sessionRawId)
+            // Neither is a full disk: the file is as good as it was.
+            if !ProviderDatabase.isDiskFull(error) {
+                try? store.markUnimportedSourcesFailed(sessionRawId: sessionRawId)
+            }
             emit(.unitFailed(
                 provider: source.provider,
                 sessionRawId: sessionRawId,
@@ -535,6 +818,7 @@ final class ProviderIndexCoordinator: @unchecked Sendable {
     /// logs. Non-storage failures reset nothing here — they stay
     /// per-unit problems owned by the next rescan.
     private func noteFailureAndRecoverIfPersistent(_ error: Error, generation: UInt64) {
+        if ProviderDatabase.isDiskFull(error) { return waitForDiskSpace(generation: generation) }
         guard ProviderDatabase.isStorageFailure(error) else { return }
         let shouldRecover: Bool = withState {
             consecutiveStorageFailures += 1
@@ -572,6 +856,29 @@ final class ProviderIndexCoordinator: @unchecked Sendable {
             context: "Store"
         )
         requestRescan()
+    }
+
+    /// Everything that is queued would fail as well, after reading its files.
+    private func waitForDiskSpace(generation: UInt64) {
+        let retry = Date().addingTimeInterval(configuration.livePace.fullDiskInterval)
+        withState {
+            guard isRunning, lifecycleGeneration == generation else { return }
+            fullDiskRetry = retry
+            hasCompleteMetadataScan = false
+            inventory = nil
+            selectedQueue.removeAll()
+            todayQueue.removeAll()
+            backfillQueue.removeAll()
+            pendingIds.removeAll()
+        }
+        queue.asyncAfter(deadline: .now() + configuration.livePace.fullDiskInterval) { [weak self] in
+            guard let self else { return }
+            withState {
+                guard lifecycleGeneration == generation, fullDiskRetry == retry else { return }
+                fullDiskRetry = nil
+                enqueueFullScan()
+            }
+        }
     }
 
     private func emitIdleIfDrained() {

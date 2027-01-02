@@ -51,8 +51,9 @@ final class DetailPaneWindowController: NSWindowController, NSWindowDelegate {
         // 900×700 is a real promotion over the ~260pt the pane gets in the
         // dashboard, and clears the 6-tab segmented control (455pt) plus
         // the trailing button cluster without crowding.
+        let size = NSSize(width: 900, height: 700)
         let window = NSWindow(
-            contentRect: NSRect(x: 0, y: 0, width: 900, height: 700),
+            contentRect: NSRect(origin: .zero, size: size),
             styleMask: [.titled, .closable, .miniaturizable, .resizable],
             backing: .buffered,
             defer: false
@@ -83,15 +84,9 @@ final class DetailPaneWindowController: NSWindowController, NSWindowDelegate {
         window.delegate = self
         window.contentViewController = hostVC
 
-        if let frameAutosaveName {
-            window.setFrameAutosaveName(frameAutosaveName)
-            // `setFrameUsingName` reports whether a saved frame existed, so
-            // a first-ever detach gets placed beside the dashboard instead
-            // of landing on top of it.
-            if !window.setFrameUsingName(frameAutosaveName) {
-                positionBesideMainWindow(window)
-            }
-        } else {
+        // A first-ever detach goes beside the dashboard, not on top of it.
+        if !window.restoreFrame(autosaveName: frameAutosaveName) {
+            window.setContentSize(size)
             positionBesideMainWindow(window)
         }
     }

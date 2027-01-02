@@ -24,15 +24,15 @@ final class ConversationDetailView: NSView {
     /// stepUuid → index of the first arranged card covering it — the C-24
     /// timeline's click-to-jump target map, rebuilt on every `configure`.
     private var stepAnchorIndex: [String: Int] = [:]
-    /// Leading/trailing constraints of the currently rendered cards —
-    /// deactivated in bulk on rebuild (A1). Without tracking, activating every
+    /// Leading/trailing constraints of the currently rendered cards, card by
+    /// card — deactivated in bulk on rebuild (A1). Without tracking, activating every
     /// time leaves dangling constraints that pile up and break layout on fast
     /// Turn switching.
-    private var cardConstraints: [NSLayoutConstraint] = []
-    /// Block ids of the currently rendered turn. Lets `configure` tell "same
-    /// turn, only the selected Step changed" (keep scroll if the target is
-    /// already visible) from "new content" (reveal the target).
-    private var renderedBlockIDs: [String] = []
+    private var cardConstraints: [[NSLayoutConstraint]] = []
+    /// What the cards on screen were made from. Lets `configure` tell "same
+    /// turn, only the selected Step changed" (keep the cards, and the scroll if
+    /// the target is already visible) from "new content" (reveal the target).
+    private var renderedBlocks: [ConversationBlock] = []
 
     // MARK: - In-conversation find (D-3)
     private let findBar = ConversationFindBar(frame: .zero)
@@ -129,30 +129,53 @@ final class ConversationDetailView: NSView {
     /// inset (16) so cards don't crowd the panel edges.
     private static let contentHorizontalInset: CGFloat = 24
 
-    /// Redraw the card stack from the curated blocks. (Selection skipping is
-    /// handled by the parent `DetailViewController` on same-Step rebind — parity
-    /// kept — so this rebuilds on every call.)
+    /// Redraw the card stack from the curated blocks. With the same turn on
+    /// screen only the cards that differ are made again, in practice the two
+    /// whose highlight moved: making all of them takes a tenth of a second with
+    /// 100 steps, more than a held arrow key leaves.
     func configure(blocks: [ConversationBlock]) {
+        let shown = renderedBlocks
+        let sameContent = blocks.map(\.id) == shown.map(\.id)
+        renderedBlocks = blocks
+        rebuildStepAnchors(blocks: blocks)
+        if sameContent {
+            for (index, block) in blocks.enumerated() where !block.isEqual(to: shown[index]) {
+                replaceCard(at: index, with: block)
+            }
+        } else {
+            rebuildCards(blocks)
+        }
+        // Force a 3-stage layout for accurate coordinates before scrolling.
+        layoutSubtreeIfNeeded()
+        documentView.layoutSubtreeIfNeeded()
+        stack.layoutSubtreeIfNeeded()
+        if let highlighted = blocks.firstIndex(where: \.isHighlighted) {
+            revealHighlighted(stack.arrangedSubviews[highlighted], keepIfVisible: sameContent)
+        } else if !sameContent {
+            // New content with no highlighted Step (e.g. whole-Turn view) → top.
+            scrollView.contentView.scroll(to: .zero)
+            scrollView.reflectScrolledClipView(scrollView.contentView)
+        }
+        // Cards were made anew, so any prior find snapshot is stale.
+        // Re-run the query against the fresh text views (no-op when not finding).
+        if isFinding {
+            updateFind(query: findBar.query, reveal: false)
+        }
+    }
+
+    private func rebuildCards(_ blocks: [ConversationBlock]) {
         // Explicitly deactivate/clear card constraints (A1): avoid dangling pile-up.
-        NSLayoutConstraint.deactivate(cardConstraints)
+        NSLayoutConstraint.deactivate(cardConstraints.flatMap(\.self))
         cardConstraints.removeAll()
         for view in stack.arrangedSubviews {
             stack.removeArrangedSubview(view)
             view.removeFromSuperview()
         }
-        let ids = blocks.map(\.id)
-        let sameContent = ids == renderedBlockIDs
-        renderedBlockIDs = ids
-        rebuildStepAnchors(blocks: blocks)
-        var highlightedView: NSView?
         var previous: (view: NSView, tier: BlockTier)?
         for block in blocks {
             let view = registry.view(for: block, context: renderContext)
             stack.addArrangedSubview(view)
-            let leading = view.leadingAnchor.constraint(equalTo: stack.leadingAnchor)
-            let trailing = view.trailingAnchor.constraint(equalTo: stack.trailingAnchor)
-            cardConstraints.append(contentsOf: [leading, trailing])
-            NSLayoutConstraint.activate([leading, trailing])
+            cardConstraints.append(pinToStackEdges(view))
             if let previous {
                 // Cards carry the block boundaries, so the gaps stay modest: a new
                 // prompt opens a new round-trip (20), supporting lines (thinking·
@@ -168,24 +191,28 @@ final class ConversationDetailView: NSView {
                 stack.setCustomSpacing(spacing, after: previous.view)
             }
             previous = (view, block.tier)
-            if block.isHighlighted, highlightedView == nil { highlightedView = view }
         }
-        // Force a 3-stage layout for accurate coordinates before scrolling.
-        layoutSubtreeIfNeeded()
-        documentView.layoutSubtreeIfNeeded()
-        stack.layoutSubtreeIfNeeded()
-        if let highlightedView {
-            revealHighlighted(highlightedView, keepIfVisible: sameContent)
-        } else if !sameContent {
-            // New content with no highlighted Step (e.g. whole-Turn view) → top.
-            scrollView.contentView.scroll(to: .zero)
-            scrollView.reflectScrolledClipView(scrollView.contentView)
-        }
-        // The card views were rebuilt, so any prior find snapshot is stale.
-        // Re-run the query against the fresh text views (no-op when not finding).
-        if isFinding {
-            updateFind(query: findBar.query, reveal: false)
-        }
+    }
+
+    private func replaceCard(at index: Int, with block: ConversationBlock) {
+        let old = stack.arrangedSubviews[index]
+        let spacing = stack.customSpacing(after: old)
+        NSLayoutConstraint.deactivate(cardConstraints[index])
+        stack.removeArrangedSubview(old)
+        old.removeFromSuperview()
+        let view = registry.view(for: block, context: renderContext)
+        stack.insertArrangedSubview(view, at: index)
+        stack.setCustomSpacing(spacing, after: view)
+        cardConstraints[index] = pinToStackEdges(view)
+    }
+
+    private func pinToStackEdges(_ card: NSView) -> [NSLayoutConstraint] {
+        let edges = [
+            card.leadingAnchor.constraint(equalTo: stack.leadingAnchor),
+            card.trailingAnchor.constraint(equalTo: stack.trailingAnchor),
+        ]
+        NSLayoutConstraint.activate(edges)
+        return edges
     }
 
     /// stepUuid → first covering card index, via the story builder's shared
@@ -233,12 +260,12 @@ final class ConversationDetailView: NSView {
     /// target is brought into view: minimally for the same turn, or near the top
     /// for new content.
     private func revealHighlighted(_ view: NSView, keepIfVisible: Bool) {
+        scrollView.layoutSubtreeIfNeeded()
         let rect = view.convert(view.bounds, to: documentView)
         let clip = scrollView.contentView.bounds
         let topInset: CGFloat = 12
         let visibleHeight = clip.height
-        let documentHeight = max(documentView.bounds.height, stack.fittingSize.height)
-        let maxY = max(0, documentHeight - visibleHeight)
+        let maxY = max(0, documentView.bounds.height - visibleHeight)
 
         let fullyVisible = rect.minY >= clip.minY && rect.maxY <= clip.maxY
         if keepIfVisible && fullyVisible { return }

@@ -45,7 +45,7 @@ final class ConversationBodyTextView: NSTextView, NSTextViewDelegate {
         container.widthTracksTextView = false
         // lineFragmentPadding 0: drop horizontal padding so body width == container width.
         container.lineFragmentPadding = 0
-        let layoutManager = NSLayoutManager()
+        let layoutManager = CodeChipLayoutManager()
         layoutManager.addTextContainer(container)
         let storage = NSTextStorage()
         storage.addLayoutManager(layoutManager)
@@ -129,6 +129,12 @@ final class ConversationBodyTextView: NSTextView, NSTextViewDelegate {
         }
     }
 
+    /// A floating panel is used from behind other apps, so a link has to open
+    /// with the first click.
+    override func acceptsFirstMouse(for event: NSEvent?) -> Bool {
+        (window as? NSPanel)?.becomesKeyOnlyIfNeeded == true || super.acceptsFirstMouse(for: event)
+    }
+
     func textView(_ view: NSTextView, clickedOnLink link: Any, at charIndex: Int) -> Bool {
         let url: URL?
         if let fileURL = link as? URL {
@@ -141,5 +147,47 @@ final class ConversationBodyTextView: NSTextView, NSTextViewDelegate {
         guard let resolved = url else { return false }
         onRevealFile?(resolved)
         return true
+    }
+}
+
+/// Draws the background of inline code no larger than the letters. A line is
+/// half as high again, and where the code wraps it goes on to the edge.
+private final class CodeChipLayoutManager: NSLayoutManager {
+    // AppKit passes the origin to drawBackground, but omits it from the
+    // nested fill callback. Restore the previous value for reentrant drawing.
+    private var drawingOrigin = NSPoint.zero
+
+    override func drawBackground(forGlyphRange glyphsToShow: NSRange, at origin: NSPoint) {
+        let previous = drawingOrigin
+        drawingOrigin = origin
+        defer { drawingOrigin = previous }
+        super.drawBackground(forGlyphRange: glyphsToShow, at: origin)
+    }
+
+    override func fillBackgroundRectArray(
+        _ rectArray: UnsafePointer<NSRect>, count rectCount: Int, forCharacterRange charRange: NSRange, color: NSColor
+    ) {
+        // A selection comes through here too, in a color of its own.
+        let attributes = charRange.location < textStorage?.length ?? 0
+            ? textStorage?.attributes(at: charRange.location, effectiveRange: nil) : nil
+        guard attributes?[.backgroundColor] as? NSColor == color, let font = attributes?[.font] as? NSFont
+        else {
+            return super.fillBackgroundRectArray(
+                rectArray, count: rectCount, forCharacterRange: charRange, color: color
+            )
+        }
+        color.setFill()
+        let height = ceil(font.ascender - font.descender) + 1
+        let origin = drawingOrigin
+        let glyphs = glyphRange(forCharacterRange: charRange, actualCharacterRange: nil)
+        enumerateLineFragments(forGlyphRange: glyphs) { _, _, container, line, _ in
+            let letters = self.boundingRect(forGlyphRange: NSIntersectionRange(glyphs, line), in: container)
+                .offsetBy(dx: origin.x, dy: origin.y)
+            let chip = NSRect(
+                x: letters.minX - 1, y: max(letters.minY, letters.maxY - height), width: letters.width + 2,
+                height: min(height, letters.height)
+            )
+            NSBezierPath(roundedRect: chip, xRadius: 3, yRadius: 3).fill()
+        }
     }
 }

@@ -9,6 +9,8 @@ enum JSONLLineReader {
         let data: Data
         let byteOffset: UInt64
         let lineOrdinal: Int
+        /// False for a last line that has no line break yet.
+        var isTerminated = true
     }
 
     private static let chunkSize = 65_536
@@ -63,11 +65,12 @@ enum JSONLLineReader {
         var lineOrdinal = 0
 
         while true {
-            let chunk = handle.readData(ofLength: Self.chunkSize)
+            // Without the pool, all chunks stay until the whole file is read.
+            let chunk = autoreleasepool { handle.readData(ofLength: Self.chunkSize) }
             if chunk.isEmpty { break }
 
             var start = chunk.startIndex
-            while let newlineIndex = chunk[start...].firstIndex(of: Self.newlineByte) {
+            while let newlineIndex = Self.newline(in: chunk, from: start) {
                 var lineData = lineBuffer
                 lineData.append(contentsOf: chunk[start..<newlineIndex])
                 lineBuffer = Data()
@@ -85,7 +88,9 @@ enum JSONLLineReader {
                         lineOrdinal: lineOrdinal
                     )
                     lineOrdinal += 1
-                    if try !handler(record) {
+                    // What decoding a line leaves behind stays without the pool
+                    // as well: as much as half the size of a large rollout.
+                    if try !autoreleasepool(invoking: { try handler(record) }) {
                         return currentOffset
                     }
                 }
@@ -101,7 +106,8 @@ enum JSONLLineReader {
             let record = LineRecord(
                 data: stripTrailingCR(lineBuffer),
                 byteOffset: lineStartOffset,
-                lineOrdinal: lineOrdinal
+                lineOrdinal: lineOrdinal,
+                isTerminated: false
             )
             if try !handler(record) {
                 return currentOffset
@@ -171,9 +177,20 @@ enum JSONLLineReader {
 
     // MARK: - Internal
 
+    /// `firstIndex(of:)` on `Data` steps through the bytes one by one, which
+    /// took a quarter of an import.
+    private static func newline(in data: Data, from start: Data.Index) -> Data.Index? {
+        data.withUnsafeBytes { bytes in
+            let skipped = start - data.startIndex
+            guard skipped < bytes.count, let base = bytes.baseAddress,
+                  let hit = memchr(base + skipped, Int32(newlineByte), bytes.count - skipped) else { return nil }
+            return data.startIndex + base.distance(to: UnsafeRawPointer(hit))
+        }
+    }
+
     private static func processChunk(_ chunk: Data, lineBuffer: inout Data, output: inout [Data]) {
         var start = chunk.startIndex
-        while let newlineIndex = chunk[start...].firstIndex(of: Self.newlineByte) {
+        while let newlineIndex = Self.newline(in: chunk, from: start) {
             var lineData = lineBuffer
             lineData.append(contentsOf: chunk[start..<newlineIndex])
             lineBuffer = Data()

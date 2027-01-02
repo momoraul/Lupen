@@ -149,12 +149,12 @@ enum TurnAnalysisBundleBuilder {
             startedAt: inputs.turn.startTime,
             endedAt: inputs.turn.endTime,
             stepCount: inputs.turn.stepCount,
-            billableStepCount: inputs.turn.billableStepCount,
+            billableStepCount: hasStepUsage(inputs) ? inputs.turn.billableStepCount : nil,
             isComplete: inputs.turn.isComplete,
             isInterrupted: inputs.turn.isInterrupted,
             endedWithApiError: inputs.turn.endedWithApiError,
             stopReasons: distinct(steps.compactMap(\.stopReason)),
-            costConfidence: confidence == .exact ? nil : confidence,
+            costConfidence: confidence == .exact || !hasStepUsage(inputs) ? nil : confidence,
             reasoningEffort: inputs.rawFacts.reasoningEffort,
             personality: inputs.rawFacts.personality,
             approvalPolicy: inputs.rawFacts.approvalPolicy,
@@ -660,7 +660,10 @@ enum TurnAnalysisBundleBuilder {
         // headline total and reads every skill as smaller than it was.
         let directCost = inputs.turn.steps.compactMap(\.cost).reduce(0) { $0 + $1.totalCostUSD }
         let subAgentCost = inputs.displayCost.totalCostUSD - directCost
-        if subAgentCost > 0.005, !inputs.rawFacts.skillByStepUuid.isEmpty || !inputs.skillGroups.isEmpty {
+        let hasSkills = !inputs.rawFacts.skillByStepUuid.isEmpty || !inputs.skillGroups.isEmpty
+        if hasSkills, !hasStepUsage(inputs) {
+            caveats.append("Usage is recorded for the turn as a whole, so skills are listed without a cost.")
+        } else if hasSkills, subAgentCost > 0.005 {
             caveats.append(
                 "Skill \"share of turn\" is a fraction of this turn's direct step cost "
                 + "(\(TurnAnalysisMarkdownRenderer.money(directCost))); sub-agent cost "
@@ -672,6 +675,12 @@ enum TurnAnalysisBundleBuilder {
     }
 
     // MARK: - Helpers
+
+    /// The steps of an indexed Codex turn carry no usage, only the turn does.
+    /// What is counted from them is unknown then, not zero.
+    private static func hasStepUsage(_ inputs: Inputs) -> Bool {
+        inputs.provider != .codex || inputs.turn.steps.contains { $0.tokens != nil }
+    }
 
     private static func distinct(_ values: [String]) -> [String] {
         var seen: Set<String> = []

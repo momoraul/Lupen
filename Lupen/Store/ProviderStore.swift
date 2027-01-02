@@ -7,6 +7,7 @@
 
 import Foundation
 import GRDB
+import Synchronization
 
 /// GRDB-backed implementation of every repository contract over one
 /// provider's index database. The only type that touches GRDB rows; the
@@ -81,6 +82,52 @@ extension ProviderStore: SessionListRepository {
             try Row.fetchOne(db, sql: "SELECT * FROM sessions WHERE id = ?", arguments: [id])
                 .map(Self.sessionRow(from:))
         }
+    }
+
+    /// The session with that id, scoped or raw. Without one, the sessions whose
+    /// raw id begins with it.
+    func sessions(matchingId id: String, limit: Int) throws -> [StoreSessionRow] {
+        guard !id.isEmpty else { return [] }
+        return try database.pool.read { db in
+            let whole = try Row.fetchAll(
+                db, sql: "SELECT * FROM sessions WHERE id = ?1 OR raw_id = ?1 LIMIT ?2", arguments: [id, limit]
+            )
+            let rows = whole.isEmpty
+                ? try Row.fetchAll(
+                    db,
+                    sql: "SELECT * FROM sessions WHERE substr(raw_id, 1, length(?1)) = ?1 ORDER BY raw_id LIMIT ?2",
+                    arguments: [id, limit]
+                )
+                : whole
+            return rows.map(Self.sessionRow(from:))
+        }
+    }
+
+    /// Id of the session the sidebar lists for a raw id: the session itself,
+    /// or the one that carried its conversation on. Nil when not indexed.
+    ///
+    /// Reads the file directly because the index may belong to a source that
+    /// is not in use: `ProviderDatabase.open` wipes one left by an older
+    /// version, and nothing would fill it again until that source is opened.
+    static func listedSessionId(rawId: String, indexURL: URL) throws -> String? {
+        try readOnlyIndex(at: indexURL)?.read { db in
+            try String.fetchOne(
+                db,
+                sql: """
+                    SELECT COALESCE(leaf.id, s.id) FROM sessions s
+                    LEFT JOIN sessions leaf ON leaf.raw_id = s.superseded_by
+                    WHERE s.raw_id = ?
+                    """,
+                arguments: [rawId]
+            )
+        }
+    }
+
+    private static func readOnlyIndex(at url: URL) throws -> DatabaseQueue? {
+        guard FileManager.default.fileExists(atPath: url.path) else { return nil }
+        var configuration = Configuration()
+        configuration.readonly = true
+        return try DatabaseQueue(path: url.path, configuration: configuration)
     }
 
     private static func sessionRow(from row: Row) -> StoreSessionRow {
@@ -204,6 +251,76 @@ extension ProviderStore: ConversationRepository {
         }
     }
 
+    /// Prompts, answers and interruptions of a session's own turns — the
+    /// session overview's input. Tool steps and sub-agent turns stay out.
+    func dialogueSteps(sessionId: String) throws -> [DialogueStep] {
+        try database.pool.read { try Self.dialogueSteps(sessionId: sessionId, in: $0) }
+    }
+
+    /// The same from an index that may not be in use, see `listedSessionId`.
+    /// Empty when another version of Lupen wrote it.
+    static func dialogueSteps(sessionId: String, indexURL: URL) throws -> [DialogueStep] {
+        try readOnlyIndex(at: indexURL)?.read { db in
+            guard try Int32.fetchOne(db, sql: "PRAGMA user_version") == ProviderDatabase.schemaVersion else { return [] }
+            return try dialogueSteps(sessionId: sessionId, in: db)
+        } ?? []
+    }
+
+    private static func dialogueSteps(sessionId: String, in db: Database) throws -> [DialogueStep] {
+        try Row.fetchAll(
+            db,
+            sql: """
+                SELECT s.uuid, s.turn_id, s.kind, s.timestamp, s.text
+                FROM steps s
+                JOIN turns t ON t.session_id = s.session_id AND t.id = s.turn_id
+                WHERE s.session_id = ?
+                  AND t.sidechain_only = 0
+                  AND s.agent_id IS NULL
+                  AND s.timestamp IS NOT NULL
+                  AND s.kind IN ('prompt', 'thought', 'reply', 'stop', 'interruption')
+                ORDER BY t.ordinal ASC, s.ordinal ASC
+                """,
+            arguments: [sessionId]
+        ).compactMap { row in
+            guard let kind = StepKind(rawValue: row["kind"]) else { return nil }
+            return DialogueStep(
+                id: row["uuid"],
+                turnId: row["turn_id"],
+                kind: kind,
+                timestamp: row["timestamp"],
+                text: row["text"] ?? ""
+            )
+        }
+    }
+
+    func stepText(sessionId: String, stepId: String) throws -> String? {
+        try database.pool.read { db in
+            try String.fetchOne(
+                db, sql: "SELECT text FROM steps WHERE session_id = ? AND uuid = ?", arguments: [sessionId, stepId]
+            )
+        }
+    }
+
+    /// Changes whenever an import adds or replaces this session's steps. The
+    /// rows alone do not tell: SQLite gives the numbers of the last rows of a
+    /// table out again once they are deleted.
+    func stepRevision(sessionId: String) throws -> String {
+        try database.pool.read { db in
+            let row = try Row.fetchOne(
+                db,
+                sql: """
+                    SELECT COUNT(*) AS n, MAX(rowid) AS last, (
+                        SELECT MAX(f.imported_at) FROM source_files f
+                        JOIN sessions s ON s.raw_id = f.session_raw_id WHERE s.id = ?1
+                    ) AS imported
+                    FROM steps WHERE session_id = ?1
+                    """,
+                arguments: [sessionId]
+            )
+            return "\(row?["n"] ?? 0):\(row?["last"] ?? 0):\(row?["imported"] ?? "")"
+        }
+    }
+
     func subagentLinks(sessionId: String) throws -> [StoreSubagentLinkRow] {
         try database.pool.read { db in
             try Row.fetchAll(
@@ -267,7 +384,9 @@ extension ProviderStore: ConversationRepository {
         // out at the final raw_locators join. CROSS JOIN pins the queue
         // as the outer loop — the planner otherwise scans the session's
         // whole link set once per dequeued row (~0.4s on an 18k-line
-        // session vs ~0ms seeking idx_parent_links_parent).
+        // session vs ~0ms seeking idx_parent_links_parent). The two
+        // raw_locators joins are pinned for the same reason: left to the
+        // planner, they start from every line of the session.
         try database.pool.read { db in
             try Row.fetchAll(
                 db,
@@ -292,7 +411,7 @@ extension ProviderStore: ConversationRepository {
                     SELECT l.owner_id AS uuid, s.ordinal AS step_ordinal, f.path AS source_path,
                            l.byte_offset, l.byte_length, f.byte_size, f.modified_at
                     FROM steps s
-                    JOIN raw_locators l
+                    CROSS JOIN raw_locators l
                       ON l.session_id = s.session_id
                      AND l.owner_kind = 'stepLine'
                      AND l.owner_id = s.uuid
@@ -302,7 +421,7 @@ extension ProviderStore: ConversationRepository {
                     SELECT l.owner_id, NULL, f.path, l.byte_offset, l.byte_length,
                            f.byte_size, f.modified_at
                     FROM merged_lines m
-                    JOIN raw_locators l
+                    CROSS JOIN raw_locators l
                       ON l.session_id = ?1
                      AND l.owner_kind = 'stepLine'
                      AND l.owner_id = m.uuid
@@ -565,7 +684,14 @@ extension ProviderStore: ReportsRepository {
     }
 
     func usageTotals(from: Date?, to: Date?) throws -> StoreUsageTotals {
-        try database.pool.read { db in
+        // Spelled out so that today's start is found in the time index. With
+        // `? IS NULL OR …` SQLite reads every request.
+        var conditions = ["model IS NOT NULL", "model != '<synthetic>'"]
+        if from != nil { conditions.append("timestamp >= ?") }
+        if to != nil { conditions.append("timestamp <= ?") }
+        let filter = conditions.joined(separator: " AND ")
+        let arguments = StatementArguments([from, to].compactMap(\.self))
+        return try database.pool.read { db in
             let row = try Row.fetchOne(
                 db,
                 sql: """
@@ -577,10 +703,9 @@ extension ProviderStore: ReportsRepository {
                            COALESCE(SUM(cache_read_input_tokens), 0) AS cache_read_input_tokens,
                            COALESCE(SUM(COALESCE(final_cost_usd, provisional_cost_usd, 0)), 0) AS cost_usd
                     FROM requests
-                    WHERE model IS NOT NULL AND model != '<synthetic>'
-                      AND (? IS NULL OR timestamp >= ?) AND (? IS NULL OR timestamp <= ?)
+                    WHERE \(filter)
                     """,
-                arguments: [from, from, to, to]
+                arguments: arguments
             )
             guard let row else {
                 return StoreUsageTotals(
@@ -692,7 +817,11 @@ extension ProviderStore: ReportsRepository {
     func contextCompositionAggregate(
         sessionId: String? = nil, from: Date? = nil, to: Date? = nil
     ) throws -> StoreContextCompositionAggregate {
-        try database.pool.read { db in
+        // Spelled out so that one session is found in its index. With
+        // `? IS NULL OR …` SQLite reads the rows of every session.
+        let inSession = sessionId == nil ? "" : "AND session_id = ?"
+        let arguments = [from, from, to, to] + StatementArguments([sessionId].compactMap(\.self))
+        return try database.pool.read { db in
             let tokenRow = try Row.fetchOne(
                 db,
                 sql: """
@@ -700,10 +829,10 @@ extension ProviderStore: ReportsRepository {
                            COALESCE(SUM(reasoning_output_tokens), 0) AS reasoning_tokens
                     FROM requests
                     WHERE model IS NOT NULL AND model != '<synthetic>'
-                      AND (? IS NULL OR session_id = ?)
                       AND (? IS NULL OR timestamp >= ?) AND (? IS NULL OR timestamp <= ?)
+                      \(inSession)
                     """,
-                arguments: [sessionId, sessionId, from, from, to, to]
+                arguments: arguments
             )
 
             let baselineRow = try Row.fetchOne(
@@ -715,12 +844,12 @@ extension ProviderStore: ReportsRepository {
                         FROM requests
                         WHERE model IS NOT NULL AND model != '<synthetic>'
                           AND is_sidechain = 0
-                          AND (? IS NULL OR session_id = ?)
                           AND (? IS NULL OR timestamp >= ?) AND (? IS NULL OR timestamp <= ?)
+                          \(inSession)
                         GROUP BY session_id
                     )
                     """,
-                arguments: [sessionId, sessionId, from, from, to, to]
+                arguments: arguments
             )
 
             let costRow = try Row.fetchOne(
@@ -731,10 +860,10 @@ extension ProviderStore: ReportsRepository {
                                + agg_cost_cache_5m_usd + agg_cost_cache_read_usd), 0) AS context_cost
                     FROM turns
                     WHERE sidechain_only = 0
-                      AND (? IS NULL OR session_id = ?)
                       AND (? IS NULL OR start_time >= ?) AND (? IS NULL OR start_time <= ?)
+                      \(inSession)
                     """,
-                arguments: [sessionId, sessionId, from, from, to, to]
+                arguments: arguments
             )
 
             let contentRow = try Row.fetchOne(
@@ -743,10 +872,10 @@ extension ProviderStore: ReportsRepository {
                     SELECT
                       \(Self.contentCharsSelectList)
                     FROM steps
-                    WHERE (? IS NULL OR session_id = ?)
-                      AND (? IS NULL OR timestamp >= ?) AND (? IS NULL OR timestamp <= ?)
+                    WHERE (? IS NULL OR timestamp >= ?) AND (? IS NULL OR timestamp <= ?)
+                      \(inSession)
                     """,
-                arguments: [sessionId, sessionId, from, from, to, to]
+                arguments: arguments
             )
 
             // Aggregate SUM queries always yield exactly one row; guard defends
@@ -827,11 +956,13 @@ extension ProviderStore: ReportsRepository {
     func topToolOutputs(
         sessionId: String? = nil, from: Date? = nil, to: Date? = nil, limit: Int = 8
     ) throws -> [ToolOutputCost] {
-        try database.pool.read { db in
+        let inSession = sessionId == nil ? "" : "AND session_id = ?"
+        let session = StatementArguments([sessionId].compactMap(\.self))
+        return try database.pool.read { db in
             // Candidates: main-chain tool results (never sub-agent, whose
             // outputs live in the sub-agent's own context). Pre-filtered by
-            // raw size — the LIMIT is a safety cap well beyond any real
-            // session's tool-result count; the ranker re-ranks by weight.
+            // raw size — past the LIMIT are only the smallest outputs of a
+            // very long session; the ranker re-ranks by weight.
             // `res_uuid` lets us drop the rare duplicate a replayed tool_use_id
             // could produce through the LEFT JOIN.
             var seenResults = Set<String>()
@@ -853,12 +984,12 @@ extension ProviderStore: ReportsRepository {
                     WHERE res.tool_result_chars > 0
                       AND res.agent_id IS NULL
                       AND rt.sidechain_only = 0
-                      AND (? IS NULL OR res.session_id = ?)
                       AND (? IS NULL OR res.timestamp >= ?) AND (? IS NULL OR res.timestamp <= ?)
+                      \(sessionId == nil ? "" : "AND res.session_id = ?")
                     ORDER BY res.tool_result_chars DESC
                     LIMIT 10000
                     """,
-                arguments: [sessionId, sessionId, from, from, to, to]
+                arguments: [from, from, to, to] + session
             ).compactMap { row -> ToolOutputRanker.Candidate? in
                 let sid: String = row["session_id"]
                 let uuid: String = row["res_uuid"]
@@ -881,10 +1012,10 @@ extension ProviderStore: ReportsRepository {
                 sql: """
                     SELECT session_id, MAX(ordinal) AS max_ordinal
                     FROM turns
-                    WHERE sidechain_only = 0 AND (? IS NULL OR session_id = ?)
+                    WHERE sidechain_only = 0 \(inSession)
                     GROUP BY session_id
                     """,
-                arguments: [sessionId, sessionId]
+                arguments: session
             )
             var maxOrdinal: [String: Int] = [:]
             for row in ordinalRows { maxOrdinal[row["session_id"]] = row["max_ordinal"] }
@@ -896,10 +1027,10 @@ extension ProviderStore: ReportsRepository {
                            COALESCE(SUM(agg_cost_cache_read_usd), 0) AS cost,
                            COALESCE(SUM(agg_cache_read_tokens), 0) AS tokens
                     FROM turns
-                    WHERE sidechain_only = 0 AND (? IS NULL OR session_id = ?)
+                    WHERE sidechain_only = 0 \(inSession)
                     GROUP BY session_id
                     """,
-                arguments: [sessionId, sessionId]
+                arguments: session
             )
             var rateBySession: [String: Double] = [:]
             var totalCost = 0.0
@@ -939,7 +1070,7 @@ extension ProviderStore: ReportsRepository {
                     SELECT \(Self.bucketExpr("timestamp", hourly: hourly)) AS bucket_key,
                            COALESCE(SUM(COALESCE(final_cost_usd, provisional_cost_usd, 0)), 0) AS cost_usd,
                            COUNT(*) AS request_count,
-                           COALESCE(SUM(input_tokens + output_tokens
+                           COALESCE(SUM(input_tokens + output_tokens + reasoning_output_tokens
                                + cache_creation_input_tokens + cache_read_input_tokens), 0) AS token_count
                     FROM requests
                     WHERE model IS NOT NULL AND model != '<synthetic>'
@@ -1021,8 +1152,10 @@ extension ProviderStore: ReportsRepository {
     /// Bridge: distinct (session, turn, request) triples via steps —
     /// requests carry no turn id; steps do. Shared by the skill queries.
     private static let turnRequestBridge = """
-        (SELECT DISTINCT session_id, turn_id, request_id
-           FROM steps WHERE request_id IS NOT NULL) br
+        (SELECT DISTINCT s.session_id, s.turn_id, s.request_id
+           FROM (SELECT DISTINCT session_id, turn_id FROM skills) k
+           CROSS JOIN steps s ON s.session_id = k.session_id AND s.turn_id = k.turn_id
+          WHERE s.request_id IS NOT NULL) br
         """
 
     func skillAggregates(from: Date?, to: Date?) throws -> [StoreSkillAggregate] {
@@ -1358,6 +1491,32 @@ extension ProviderStore: VerificationRepository {
 
     // MARK: - Compact / resume lineage
 
+    /// A transcript can contain a second session with no file of its own.
+    /// No import unit will ever promote that shell. Wait for the inventory,
+    /// its carriers and cost finalization before making it verifiable.
+    func completeEmbeddedClaudeSessions() throws -> Bool {
+        try database.pool.write { db in
+            try db.execute(sql: """
+                UPDATE sessions AS s SET detail_state = 'complete'
+                WHERE s.detail_state = 'partial' AND s.id GLOB 'claudeCode:*'
+                  AND NOT EXISTS (SELECT 1 FROM source_files WHERE session_raw_id = s.raw_id)
+                  AND NOT EXISTS (SELECT 1 FROM source_files WHERE parse_state != 'imported')
+                  AND NOT EXISTS (
+                      SELECT 1 FROM requests WHERE session_id = s.id AND pricing_version IS NULL
+                  )
+                  AND EXISTS (
+                      SELECT 1 FROM raw_locators l
+                      JOIN source_files f ON f.id = l.source_file_id
+                      LEFT JOIN sessions carrier ON carrier.id = 'claudeCode:' || f.session_raw_id
+                      WHERE l.session_id = s.id
+                      GROUP BY l.session_id
+                      HAVING COUNT(*) = SUM(carrier.detail_state IS 'complete')
+                  )
+                """)
+            return db.changesCount > 0
+        }
+    }
+
     /// Per-session billable requestId sets from `request_membership` (the
     /// full pre-dedup file membership). Every session is a lineage candidate
     /// now — any two can share a replayed requestId regardless of
@@ -1392,9 +1551,11 @@ extension ProviderStore: VerificationRepository {
     /// (long-context pricing is session-scoped) and stamps `superseded_by`
     /// on pure replays. Idempotent — the `!= owner` guard makes a settled
     /// map a no-op, so steady-state idles do no work.
-    func applyContinuationLineage(_ resolution: ClaudeContinuationLineage.Resolution) throws {
-        guard !resolution.canonicalByRawId.isEmpty else { return }
+    /// - Returns: whether it changed anything.
+    func applyContinuationLineage(_ resolution: ClaudeContinuationLineage.Resolution) throws -> Bool {
+        guard !resolution.canonicalByRawId.isEmpty else { return false }
         var rehomedRows = 0
+        var movedSessions = 0
         try database.pool.write { db in
             // Per-requestId re-home: only rows whose owner actually changed
             // are touched; the SET pulls the owner's canonical token values
@@ -1432,28 +1593,30 @@ extension ProviderStore: VerificationRepository {
             for (rawId, leafRawId) in resolution.canonicalByRawId {
                 if resolution.hidden.contains(rawId) {
                     try db.execute(
-                        sql: "UPDATE sessions SET superseded_by = ? WHERE raw_id = ?",
-                        arguments: [leafRawId, rawId]
+                        sql: "UPDATE sessions SET superseded_by = ? WHERE raw_id = ? AND superseded_by IS NOT ?",
+                        arguments: [leafRawId, rawId, leafRawId]
                     )
                 } else {
                     try db.execute(
-                        sql: "UPDATE sessions SET superseded_by = NULL WHERE raw_id = ?",
+                        sql: "UPDATE sessions SET superseded_by = NULL WHERE raw_id = ? AND superseded_by IS NOT NULL",
                         arguments: [rawId]
                     )
                 }
+                movedSessions += db.changesCount
             }
         }
 
         // Re-home moved rows and rewrote tokens, so the affected sessions'
         // costs are stale — long-context pricing is decided per session.
         // Only runs when something actually moved (settled idles skip it).
-        guard rehomedRows > 0 else { return }
+        guard rehomedRows > 0 else { return movedSessions > 0 }
         let finalizer = SessionCostFinalizer(writer: self)
         for rawId in resolution.affectedRawIds {
             try finalizer.finalize(
                 sessionId: ProviderScopedID(provider: .claudeCode, rawSessionId: rawId).value
             )
         }
+        return true
     }
 }
 
@@ -1526,29 +1689,8 @@ extension ProviderStore: ImportWriting {
         // parent and must NOT inflate its owner rank (the resolver compares
         // main-conversation requestId sets only). Cascade-owned by the
         // source, so the delete above already cleared the old.
-        let billable = payload.requests.filter { !$0.isSidechain }
-        if !billable.isEmpty {
-            try database.pool.write { db in
-                for request in billable {
-                    try db.execute(
-                        sql: """
-                            INSERT INTO request_membership (
-                                source_file_id, session_id, request_id, model,
-                                input_tokens, output_tokens, reasoning_output_tokens,
-                                cache_creation_input_tokens, cache_read_input_tokens,
-                                cache_creation_ephemeral_1h, cache_creation_ephemeral_5m
-                            ) VALUES (?,?,?,?,?,?,?,?,?,?,?)
-                            ON CONFLICT(source_file_id, request_id) DO NOTHING
-                            """,
-                        arguments: [
-                            sourceId, request.sessionId, request.id, request.model,
-                            request.inputTokens, request.outputTokens, request.reasoningOutputTokens,
-                            request.cacheCreationInputTokens, request.cacheReadInputTokens,
-                            request.cacheCreationEphemeral1h, request.cacheCreationEphemeral5m
-                        ]
-                    )
-                }
-            }
+        try database.pool.write { db in
+            try Self.insertMembership(of: payload.requests, sourceId: sourceId, db: db)
         }
 
         var imported = source
@@ -1558,6 +1700,223 @@ extension ProviderStore: ImportWriting {
             try Self.upsertSourceFile(imported, db: db)
         }
         return true
+    }
+
+    private static func insertMembership(
+        of requests: [StoreRequestRow], sourceId: Int64, db: Database
+    ) throws {
+        for request in requests where !request.isSidechain {
+            try db.executeCached(
+                sql: """
+                    INSERT INTO request_membership (
+                        source_file_id, session_id, request_id, model,
+                        input_tokens, output_tokens, reasoning_output_tokens,
+                        cache_creation_input_tokens, cache_read_input_tokens,
+                        cache_creation_ephemeral_1h, cache_creation_ephemeral_5m
+                    ) VALUES (?,?,?,?,?,?,?,?,?,?,?)
+                    ON CONFLICT(source_file_id, request_id) DO NOTHING
+                    """,
+                arguments: [
+                    sourceId, request.sessionId, request.id, request.model,
+                    request.inputTokens, request.outputTokens, request.reasoningOutputTokens,
+                    request.cacheCreationInputTokens, request.cacheReadInputTokens,
+                    request.cacheCreationEphemeral1h, request.cacheCreationEphemeral5m
+                ]
+            )
+        }
+    }
+
+    // MARK: Tail of a session
+
+    func importedSession(rawId: String) throws -> StoreImportedSession? {
+        let sessionId = ProviderScopedID(provider: .claudeCode, rawSessionId: rawId).value
+        return try database.pool.read { db in
+            guard let shell = try Row.fetchOne(
+                db, sql: "SELECT * FROM sessions WHERE id = ?", arguments: [sessionId]
+            ).map(Self.sessionRow(from:)) else { return nil }
+            func all<T>(_ sql: String, _ make: @escaping (Row) -> T) throws -> [T] {
+                try Array(Row.fetchCursor(db, sql: sql, arguments: [sessionId]).map(make))
+            }
+            return StoreImportedSession(
+                shell: shell,
+                sources: try Row.fetchAll(
+                    db, sql: "SELECT * FROM source_files WHERE session_raw_id = ?", arguments: [rawId]
+                ).map(Self.sourceFileRow(from:)),
+                turns: try all("""
+                    SELECT id, source_file_id, start_time FROM turns
+                    WHERE session_id = ? ORDER BY ordinal
+                    """) { .init(id: $0[0], sourceId: $0[1], startTime: $0[2]) },
+                steps: try all("""
+                    SELECT uuid, turn_id, source_file_id, ordinal, timestamp, kind, request_id, agent_id FROM steps
+                    WHERE session_id = ?
+                    """) {
+                        .init(
+                            uuid: $0[0], turnId: $0[1], sourceId: $0[2], ordinal: $0[3], timestamp: $0[4],
+                            kind: $0[5], requestId: $0[6], agentId: $0[7]
+                        )
+                    },
+                lines: try all("""
+                    SELECT owner_id, source_file_id, byte_offset, byte_length, line_number FROM raw_locators
+                    WHERE session_id = ? AND byte_offset IS NOT NULL
+                    """) {
+                        .init(uuid: $0[0], sourceId: $0[1], byteOffset: $0[2], byteLength: $0[3], number: $0[4])
+                    },
+                links: try all("""
+                    SELECT agent_id, parent_assistant_uuid, workflow_status FROM subagent_links
+                    WHERE session_id = ?
+                    """) { .init(agentId: $0[0], stepUuid: $0[1], workflowStatus: $0[2]) },
+                sharesFiles: try Bool.fetchOne(
+                    db,
+                    sql: """
+                        SELECT EXISTS (
+                            SELECT 1 FROM raw_locators l JOIN source_files f ON f.id = l.source_file_id
+                            WHERE f.session_raw_id = ? AND l.session_id <> ?
+                        )
+                        """,
+                    arguments: [rawId, sessionId]
+                ) ?? false,
+                hasStaleCosts: try Row.fetchAll(
+                    db,
+                    sql: "SELECT DISTINCT \(Self.priceColumns) FROM requests WHERE session_id = ?",
+                    arguments: [sessionId]
+                ).contains(where: Self.isPriceStale)
+            )
+        }
+    }
+
+    func parents(of uuids: Set<String>, sessionId: String) throws -> [String: String] {
+        try database.pool.read { db in
+            let statement = try db.makeStatement(
+                sql: "SELECT parent_uuid FROM parent_links WHERE session_id = ? AND uuid = ?"
+            )
+            return try uuids.reduce(into: [:]) { parents, uuid in
+                parents[uuid] = try String.fetchOne(statement, arguments: [sessionId, uuid])
+            }
+        }
+    }
+
+    func children(of uuids: Set<String>, sessionId: String) throws -> Set<String> {
+        try database.pool.read { db in
+            let statement = try db.makeStatement(
+                sql: "SELECT uuid FROM parent_links WHERE session_id = ? AND parent_uuid = ?"
+            )
+            return try uuids.reduce(into: []) { children, uuid in
+                children.formUnion(try String.fetchAll(statement, arguments: [sessionId, uuid]))
+            }
+        }
+    }
+
+    func replaceTail(_ tail: StoreSessionTail) throws -> Bool {
+        let sessionId = tail.shell.id
+        var isReplaced = false
+        try database.pool.writeInTransaction { db in
+            // Rebuilding the index wipes it at any time. What this tail
+            // continues would be missing for good.
+            guard let transcript = tail.parts.first?.source.path, try Bool.fetchOne(
+                db, sql: "SELECT EXISTS (SELECT 1 FROM source_files WHERE path = ?)", arguments: [transcript]
+            ) == true else { return .rollback }
+            let sourceIds = try tail.parts.map { try Self.upsertSourceFile($0.source, db: db) }
+            for (part, sourceId) in zip(tail.parts, sourceIds) {
+                for request in part.payload.requests where try Bool.fetchOne(
+                    db,
+                    sql: """
+                        SELECT EXISTS (
+                            SELECT 1 FROM requests r JOIN source_files f ON f.id = r.source_file_id
+                            WHERE r.id = ? AND f.id <> ? AND f.session_raw_id = ?
+                        )
+                        """,
+                    arguments: [request.id, sourceId, tail.shell.rawId]
+                ) == true {
+                    return .rollback
+                }
+            }
+            for turnId in tail.replacedTurnIds {
+                try db.execute(
+                    sql: """
+                        DELETE FROM subagent_links WHERE session_id = ?1 AND parent_assistant_uuid IN
+                            (SELECT uuid FROM steps WHERE session_id = ?1 AND turn_id = ?2)
+                        """,
+                    arguments: [sessionId, turnId]
+                )
+                for table in ["steps", "skills"] {
+                    try db.execute(
+                        sql: "DELETE FROM \(table) WHERE session_id = ? AND turn_id = ?",
+                        arguments: [sessionId, turnId]
+                    )
+                }
+                try db.execute(
+                    sql: "DELETE FROM turns WHERE session_id = ? AND id = ?", arguments: [sessionId, turnId]
+                )
+            }
+            try Self.upsertSessionShells([tail.shell], db: db)
+            for (part, sourceId) in zip(tail.parts, sourceIds) {
+                try Self.replaceTail(part, sourceId: sourceId, replacedTurnIds: tail.replacedTurnIds, db: db)
+                // A request that another session has too goes with the file
+                // that was imported last, or it would be gone with the other.
+                try db.execute(
+                    sql: """
+                        UPDATE requests SET source_file_id = ?1
+                        WHERE id IN (SELECT request_id FROM request_membership WHERE source_file_id = ?1)
+                          AND source_file_id NOT IN (SELECT id FROM source_files WHERE session_raw_id = ?2)
+                        """,
+                    arguments: [sourceId, tail.shell.rawId]
+                )
+            }
+            try Self.renumberMovedTurns(sessionId: sessionId, db: db)
+            isReplaced = true
+            return .commit
+        }
+        return isReplaced
+    }
+
+    private static func replaceTail(
+        _ part: StoreSessionTail.Part, sourceId: Int64, replacedTurnIds: Set<String>, db: Database
+    ) throws {
+        for table in ["raw_locators", "diagnostics"] {
+            try db.execute(
+                sql: "DELETE FROM \(table) WHERE source_file_id = ? AND byte_offset >= ?",
+                arguments: [sourceId, part.byteOffset]
+            )
+        }
+        for diagnostic in part.payload.diagnostics where diagnostic.byteOffset == nil {
+            try db.execute(
+                sql: "DELETE FROM diagnostics WHERE source_file_id = ? AND byte_offset IS NULL AND preview IS ?",
+                arguments: [sourceId, diagnostic.preview]
+            )
+        }
+        for request in part.payload.requests {
+            try db.execute(
+                sql: "DELETE FROM requests WHERE id = ? AND source_file_id = ?", arguments: [request.id, sourceId]
+            )
+            try db.execute(
+                sql: "DELETE FROM request_membership WHERE source_file_id = ? AND request_id = ?",
+                arguments: [sourceId, request.id]
+            )
+        }
+        var payload = part.payload
+        // Their prompts are the same as before, so the entries are as well.
+        payload.searchEntries.removeAll { $0.turnId.map(replacedTurnIds.contains) ?? false }
+        for row in payloadRows(payload) {
+            try insert(row, sourceId: sourceId, db: db)
+        }
+        try insertMembership(of: payload.requests, sourceId: sourceId, db: db)
+    }
+
+    private static func renumberMovedTurns(sessionId: String, db: Database) throws {
+        let turns = try Row.fetchAll(
+            db,
+            sql: """
+                SELECT id, ordinal FROM turns WHERE session_id = ?
+                ORDER BY COALESCE(start_time, '\(nullDateSentinel)'), id
+                """,
+            arguments: [sessionId]
+        )
+        for (ordinal, turn) in turns.enumerated() where turn["ordinal"] != ordinal {
+            try db.execute(
+                sql: "UPDATE turns SET ordinal = ? WHERE session_id = ? AND id = ?",
+                arguments: [ordinal, sessionId, turn["id"] as String]
+            )
+        }
     }
 
     /// One payload row, type-erased so `replaceSource` can chunk the
@@ -1601,32 +1960,11 @@ extension ProviderStore: ImportWriting {
     private static func insert(_ row: PayloadRow, sourceId: Int64, db: Database) throws {
         switch row {
         case .request(let request):
-            // `requests.id` is the bare requestId, globally unique by design:
-            // each billable request is one row, so `SUM(requests)` totals
-            // count it once. Compact-continuation sessions replay a prior
-            // session's transcript verbatim — the SAME requestIds appear in
-            // multiple session files, each a separate import unit. A plain
-            // INSERT threw `UNIQUE constraint failed: requests.id` on the
-            // second unit, parking the whole (clean) unit as `failed`.
-            //
-            // The row keeps a single `source_file_id` whose deletion CASCADEs.
-            // On a CONFLICT we must RE-BIND that owner to the importing file:
-            // a replayed requestId's one row would otherwise stay pinned to
-            // whichever file imported it first, and when THAT file is later
-            // re-indexed (file-watch touch) its cascade deletes the row while
-            // every other carrier just `DO NOTHING`s — so the row vanishes
-            // even though a live file still carries it, and the per-file
-            // `request_membership` (PK per source) drifts ahead of `requests`
-            // (Verify Costs then flags the gap as missing billable requestIds).
-            // Re-binding `source_file_id = excluded` keeps the row tied to a
-            // file whose payload still contains it, so a later cascade always
-            // re-creates it. Only the owner moves — session_id / tokens / cost
-            // stay put and the idle lineage re-home + finalizer reconcile them
-            // (the content sessionId is identical across replays, so the row's
-            // session was never wrong; only its lifecycle was fragile). Single-
-            // count is preserved (still one row); clean imports never CONFLICT,
-            // so this is a no-op there.
-            try db.execute(
+            // Main transcript replays transfer provenance to the last carrier.
+            // Membership and the idle lineage resolver reconcile their content.
+            // Sidechains have no lineage membership. Keep the best snapshot and
+            // its source together, breaking exact ties by session ID.
+            try db.executeCached(
                 sql: """
                     INSERT INTO requests (
                         id, session_id, source_file_id, timestamp, model, message_id,
@@ -1636,7 +1974,22 @@ extension ProviderStore: ImportWriting {
                         cache_creation_ephemeral_1h, cache_creation_ephemeral_5m,
                         provisional_cost_usd, final_cost_usd, pricing_version, cost_confidence
                     ) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)
-                    ON CONFLICT(id) DO UPDATE SET source_file_id = excluded.source_file_id
+                    ON CONFLICT(id) DO UPDATE SET
+                        session_id = excluded.session_id, source_file_id = excluded.source_file_id,
+                        timestamp = excluded.timestamp, model = excluded.model, message_id = excluded.message_id,
+                        parent_uuid = excluded.parent_uuid, is_sidechain = excluded.is_sidechain,
+                        speed = excluded.speed, stop_reason = excluded.stop_reason,
+                        input_tokens = excluded.input_tokens, output_tokens = excluded.output_tokens,
+                        reasoning_output_tokens = excluded.reasoning_output_tokens,
+                        cache_creation_input_tokens = excluded.cache_creation_input_tokens,
+                        cache_read_input_tokens = excluded.cache_read_input_tokens,
+                        cache_creation_ephemeral_1h = excluded.cache_creation_ephemeral_1h,
+                        cache_creation_ephemeral_5m = excluded.cache_creation_ephemeral_5m,
+                        provisional_cost_usd = excluded.provisional_cost_usd, final_cost_usd = excluded.final_cost_usd,
+                        pricing_version = excluded.pricing_version, cost_confidence = excluded.cost_confidence
+                    WHERE requests.is_sidechain AND (NOT excluded.is_sidechain OR
+                        (excluded.stop_reason IS NOT NULL, excluded.output_tokens, excluded.input_tokens, excluded.session_id)
+                        >= (requests.stop_reason IS NOT NULL, requests.output_tokens, requests.input_tokens, requests.session_id))
                     """,
                 arguments: [
                     request.id, request.sessionId, sourceId, request.timestamp,
@@ -1649,8 +2002,16 @@ extension ProviderStore: ImportWriting {
                     request.pricingVersion, request.costConfidence
                 ]
             )
+            if !request.isSidechain && db.changesCount == 0 {
+                // A replay between two main transcripts keeps its tokens until
+                // lineage resolution. Move the cascade owner to the live copy.
+                try db.executeCached(
+                    sql: "UPDATE requests SET source_file_id = ? WHERE id = ?",
+                    arguments: [sourceId, request.id]
+                )
+            }
         case .turn(let turn):
-            try db.execute(
+            try db.executeCached(
                 sql: """
                     INSERT INTO turns (
                         session_id, id, source_file_id, ordinal, start_time, end_time,
@@ -1680,7 +2041,7 @@ extension ProviderStore: ImportWriting {
                 ]
             )
         case .step(let step):
-            try db.execute(
+            try db.executeCached(
                 sql: """
                     INSERT INTO steps (
                         session_id, turn_id, uuid, source_file_id, ordinal, kind,
@@ -1698,7 +2059,7 @@ extension ProviderStore: ImportWriting {
                 ]
             )
         case .subagentLink(let link):
-            try db.execute(
+            try db.executeCached(
                 sql: """
                     INSERT INTO subagent_links (
                         session_id, source_file_id, link_kind, agent_id,
@@ -1722,7 +2083,7 @@ extension ProviderStore: ImportWriting {
                 ]
             )
         case .parentLink(let parentLink):
-            try db.execute(
+            try db.executeCached(
                 sql: """
                     INSERT INTO parent_links (session_id, uuid, parent_uuid, source_file_id)
                     VALUES (?,?,?,?)
@@ -1731,7 +2092,7 @@ extension ProviderStore: ImportWriting {
                 arguments: [parentLink.sessionId, parentLink.uuid, parentLink.parentUuid, sourceId]
             )
         case .diagnostic(let diagnostic):
-            try db.execute(
+            try db.executeCached(
                 sql: """
                     INSERT INTO diagnostics (
                         source_file_id, session_id, severity, category,
@@ -1745,7 +2106,7 @@ extension ProviderStore: ImportWriting {
                 ]
             )
         case .rawLocator(let locator):
-            try db.execute(
+            try db.executeCached(
                 sql: """
                     INSERT INTO raw_locators (
                         session_id, owner_kind, owner_id, source_file_id,
@@ -1759,7 +2120,7 @@ extension ProviderStore: ImportWriting {
                 ]
             )
         case .skill(let skill):
-            try db.execute(
+            try db.executeCached(
                 sql: """
                     INSERT INTO skills (session_id, turn_id, source_file_id, skill_name)
                     VALUES (?,?,?,?)
@@ -1768,7 +2129,7 @@ extension ProviderStore: ImportWriting {
                 arguments: [skill.sessionId, skill.turnId, sourceId, skill.skillName]
             )
         case .codexSourceLabel(let label):
-            try db.execute(
+            try db.executeCached(
                 sql: """
                     INSERT INTO codex_source_labels
                         (session_id, source_file_id, source_identity_key, label)
@@ -1778,7 +2139,7 @@ extension ProviderStore: ImportWriting {
                 arguments: [label.sessionId, sourceId, label.sourceIdentityKey, label.label]
             )
         case .searchEntry(let entry):
-            try db.execute(
+            try db.executeCached(
                 sql: """
                     INSERT INTO search_fts (session_id, turn_id, step_uuid, kind, content, source_file_id)
                     VALUES (?,?,?,?,?,?)
@@ -1825,6 +2186,17 @@ extension ProviderStore: ImportWriting {
         }
     }
 
+    /// Sessions with a Codex rollout that only the index can still show.
+    func compressedRolloutSessionIds() throws -> Set<String> {
+        let rollouts = try database.pool.read { db in
+            try Row.fetchAll(db, sql: """
+                SELECT path, session_raw_id FROM source_files
+                WHERE path LIKE '%/rollout-%' AND session_raw_id IS NOT NULL
+                """)
+        }
+        return Set(rollouts.filter { CodexSessionDiscovery.isCompressed($0["path"]) }.map { $0["session_raw_id"] })
+    }
+
     func upsertSourceFiles(_ sources: [StoreSourceFile]) throws {
         guard !sources.isEmpty else { return }
         try database.pool.write { db in
@@ -1844,9 +2216,41 @@ extension ProviderStore: ImportWriting {
             while index < paths.count {
                 let chunk = Array(paths[index..<min(index + chunkSize, paths.count)])
                 let placeholders = Array(repeating: "?", count: chunk.count).joined(separator: ",")
+                let arguments = StatementArguments(chunk.map { $0 as DatabaseValueConvertible? })
+                // Sidechain carriers are deliberately absent from membership.
+                // Recover surviving copies from steps before the cascade. Only
+                // scan steps when a removed file actually owns sidechain rows.
+                let sidechainIDs = """
+                    SELECT r.id FROM source_files gone JOIN requests r ON r.source_file_id = gone.id
+                    WHERE gone.path IN (\(placeholders)) AND r.is_sidechain
+                    """
+                if try Bool.fetchOne(db, sql: "SELECT EXISTS (\(sidechainIDs))", arguments: arguments) == true {
+                    try db.execute(
+                        sql: """
+                            UPDATE source_files SET parse_state = 'metadata', line_count = NULL, imported_at = NULL
+                            WHERE id IN (SELECT source_file_id FROM steps WHERE request_id IN (\(sidechainIDs)))
+                            """,
+                        arguments: arguments
+                    )
+                }
+                // Requeue surviving main transcripts through their membership.
+                try db.execute(
+                    sql: """
+                        UPDATE source_files SET parse_state = 'metadata', line_count = NULL, imported_at = NULL
+                        WHERE id IN (
+                            SELECT other.source_file_id
+                            FROM source_files gone
+                            JOIN requests r ON r.source_file_id = gone.id
+                            JOIN request_membership other
+                              ON other.request_id = r.id AND other.source_file_id != gone.id
+                            WHERE gone.path IN (\(placeholders))
+                        )
+                        """,
+                    arguments: arguments
+                )
                 try db.execute(
                     sql: "DELETE FROM source_files WHERE path IN (\(placeholders))",
-                    arguments: StatementArguments(chunk.map { $0 as DatabaseValueConvertible? })
+                    arguments: arguments
                 )
                 index += chunkSize
             }
@@ -1914,8 +2318,42 @@ extension ProviderStore: ImportWriting {
     /// session-list cells. One GROUP BY over requests plus one over
     /// subagent_links, merged by session id. Confidence tallies mirror
     /// `CostConfidence.evaluate` (Codex only; Claude renders exact).
+    ///
+    /// Read in slices side by side: a session's requests lie scattered over the
+    /// file, and with a cold disk cache a single reader waits for one page after
+    /// another, for seconds on a large index.
     func sessionListAggregates() throws -> [String: StoreSessionListAggregate] {
-        try database.pool.read { db in
+        let ids = try database.pool.read { db in
+            try String.fetchAll(db, sql: "SELECT id FROM sessions ORDER BY id")
+        }
+        let count = Self.aggregateSliceCount
+        let cuts = ids.count < count ? [] : (1..<count).map { ids[ids.count * $0 / count] }
+        let slices = Mutex<[Result<[String: StoreSessionListAggregate], Error>]>([])
+        DispatchQueue.concurrentPerform(iterations: cuts.count + 1) { index in
+            let slice = Result {
+                try sessionListAggregates(
+                    from: index == 0 ? nil : cuts[index - 1], to: index == cuts.count ? nil : cuts[index]
+                )
+            }
+            slices.withLock { $0.append(slice) }
+        }
+        return try slices.withLock { $0 }.reduce(into: [:]) { all, slice in
+            all.merge(try slice.get()) { first, _ in first }
+        }
+    }
+
+    private static let aggregateSliceCount = 4
+
+    /// Those of the sessions with `lower <= id < upper`.
+    private func sessionListAggregates(
+        from lower: String?, to upper: String?
+    ) throws -> [String: StoreSessionListAggregate] {
+        var conditions: [String] = []
+        if lower != nil { conditions.append("session_id >= ?") }
+        if upper != nil { conditions.append("session_id < ?") }
+        let filter = conditions.isEmpty ? "" : "WHERE " + conditions.joined(separator: " AND ")
+        let arguments = StatementArguments([lower, upper].compactMap(\.self))
+        return try database.pool.read { db in
             var bySession: [String: StoreSessionListAggregate] = [:]
             let usageRows = try Row.fetchAll(
                 db,
@@ -1929,8 +2367,10 @@ extension ProviderStore: ImportWriting {
                            SUM(CASE WHEN cost_confidence = 'unavailable' THEN 1 ELSE 0 END) AS unavailable_count,
                            GROUP_CONCAT(DISTINCT model) AS models
                     FROM requests
+                    \(filter)
                     GROUP BY session_id
-                    """
+                    """,
+                arguments: arguments
             )
             for row in usageRows {
                 let sessionId: String = row["session_id"]
@@ -1950,7 +2390,12 @@ extension ProviderStore: ImportWriting {
             }
             let linkRows = try Row.fetchAll(
                 db,
-                sql: "SELECT session_id, COUNT(*) AS link_count FROM subagent_links GROUP BY session_id"
+                sql: """
+                    SELECT session_id, COUNT(*) AS link_count FROM subagent_links
+                    \(filter)
+                    GROUP BY session_id
+                    """,
+                arguments: arguments
             )
             for row in linkRows {
                 let sessionId: String = row["session_id"]
@@ -2048,11 +2493,11 @@ extension ProviderStore: ImportWriting {
                     sql: """
                         UPDATE requests
                         SET final_cost_usd = ?, pricing_version = ?, cost_confidence = ?
-                        WHERE id = ?
+                        WHERE id = ? AND (final_cost_usd, pricing_version, cost_confidence) IS NOT (?, ?, ?)
                         """,
                     arguments: [
-                        update.finalCostUSD, update.pricingVersion,
-                        update.costConfidence, update.id
+                        update.finalCostUSD, update.pricingVersion, update.costConfidence, update.id,
+                        update.finalCostUSD, update.pricingVersion, update.costConfidence
                     ]
                 )
             }
@@ -2156,18 +2601,24 @@ extension ProviderStore: ImportWriting {
         }
     }
 
-    func sessionIdsWithStaleCosts(pricingVersion: Int) throws -> [String] {
-        try database.pool.read { db in
-            try String.fetchAll(
-                db,
-                sql: """
-                    SELECT DISTINCT session_id FROM requests
-                    WHERE pricing_version IS NULL OR pricing_version != ?
-                    ORDER BY session_id
-                    """,
-                arguments: [pricingVersion]
-            )
+    func sessionIdsWithStaleCosts() throws -> [String] {
+        let candidates = try database.pool.read { db in
+            try Row.fetchAll(db, sql: "SELECT DISTINCT session_id, \(Self.priceColumns) FROM requests")
         }
+        return Set(candidates.filter(Self.isPriceStale).map { $0["session_id"] as String }).sorted()
+    }
+
+    private static let priceColumns = """
+        model, speed, is_sidechain, pricing_version, cost_confidence IS '\(CostConfidence.unavailable.rawValue)' AS lacks_cost
+        """
+
+    /// Priced before its model's price changed, or before it had one.
+    private static func isPriceStale(_ row: Row) -> Bool {
+        let model: String? = row["model"]
+        let version: Int? = row["pricing_version"]
+        if version != PricingTable.version(for: model, isSidechain: row["is_sidechain"]) { return true }
+        guard let model, row["lacks_cost"] else { return false }
+        return PricingTable.canPrice(model: model, speed: row["speed"])
     }
 
     // MARK: Shared write helpers (run inside a caller's transaction)
@@ -2255,5 +2706,13 @@ extension ProviderStore: ImportWriting {
                 ]
             )
         }
+    }
+}
+
+private extension Database {
+    /// For the statements that run once per row. Preparing one costs about
+    /// as much as inserting a row with it.
+    func executeCached(sql: String, arguments: StatementArguments) throws {
+        try cachedStatement(sql: sql).execute(arguments: arguments)
     }
 }

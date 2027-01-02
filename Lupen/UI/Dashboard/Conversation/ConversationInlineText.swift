@@ -91,7 +91,7 @@ enum ConversationInlineText {
         var options = AttributedString.MarkdownParsingOptions()
         options.interpretedSyntax = .inlineOnlyPreservingWhitespace
         options.failurePolicy = .returnPartiallyParsedIfPossible
-        guard let parsed = try? AttributedString(markdown: text, options: options) else {
+        guard let parsed = try? AttributedString(markdown: keepingSingleTildes(text), options: options) else {
             return body(text, font: font, color: color)
         }
         let result = NSMutableAttributedString(parsed)
@@ -99,18 +99,25 @@ enum ConversationInlineText {
         result.addAttribute(.foregroundColor, value: color, range: full)
         let paragraph = NSMutableParagraphStyle()
         paragraph.lineHeightMultiple = lineHeight
+        // Korean breaks between words, not inside them.
+        paragraph.lineBreakStrategy = .hangulWordPriority
         paragraph.paragraphSpacingBefore = spacingBefore
         paragraph.headIndent = headIndent
         paragraph.firstLineHeadIndent = headIndent
         result.addAttribute(.paragraphStyle, value: paragraph, range: full)
         result.enumerateAttribute(.inlinePresentationIntent, in: full) { value, range, _ in
             var resolved = font
-            if let intent = value as? InlinePresentationIntent {
+            if let intent = (value as? NSNumber).map({ InlinePresentationIntent(rawValue: $0.uintValue) }) {
                 if intent.contains(.stronglyEmphasized) {
                     resolved = NSFontManager.shared.convert(resolved, toHaveTrait: .boldFontMask)
                 }
                 if intent.contains(.emphasized) {
                     resolved = NSFontManager.shared.convert(resolved, toHaveTrait: .italicFontMask)
+                }
+                if intent.contains(.strikethrough) {
+                    result.addAttribute(
+                        .strikethroughStyle, value: NSUnderlineStyle.single.rawValue, range: range
+                    )
                 }
                 if intent.contains(.code) {
                     resolved = .monospacedSystemFont(ofSize: font.pointSize, weight: .regular)
@@ -118,14 +125,33 @@ enum ConversationInlineText {
                     // once the surrounding text flows chrome-free.
                     result.addAttribute(
                         .backgroundColor,
-                        value: NSColor.labelColor.withAlphaComponent(0.08),
+                        value: DetailStyles.conversationCodeFillColor,
                         range: range
                     )
                 }
             }
             result.addAttribute(.font, value: resolved, range: range)
         }
+        // Left in place, it makes the text view pick the fonts, and its font for
+        // code has no Korean: those letters are not drawn at all.
+        result.removeAttribute(.inlinePresentationIntent, range: full)
         return result
+    }
+
+    /// Two ranges in one paragraph, as in "17:24~17:36, 40~50%", would strike
+    /// out everything between their tildes. Only a double tilde means that.
+    private static func keepingSingleTildes(_ text: String) -> String {
+        guard text.contains("~") else { return text }
+        var result = ""
+        var end = text.startIndex
+        // A backslash would show in code, in an address and after another one, so
+        // these are matched to be skipped.
+        for match in text.matches(of: /(`+)(?:(?!\1).)+\1|https?:\/\/[^\s<>)]+|\\.|~+/.dotMatchesNewlines()) {
+            result += text[end..<match.range.lowerBound]
+            result += (match.output.0 == "~" ? "\\" : "") + match.output.0
+            end = match.range.upperBound
+        }
+        return result + text[end...]
     }
 
     /// Attributed string with an SF Symbol (not emoji — proper system tint /

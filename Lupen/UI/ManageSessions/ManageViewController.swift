@@ -531,6 +531,7 @@ final class ManageViewController: NSViewController {
         let alert = NSAlert()
         alert.messageText = "Rebuild the index?"
         alert.informativeText = "Clears the derived index and re-scans your session logs. Original logs are not modified."
+            + store.rebuildLossNote
         alert.alertStyle = .warning
         alert.addButton(withTitle: "Rebuild")
         alert.addButton(withTitle: "Cancel")
@@ -643,9 +644,10 @@ final class ManageViewController: NSViewController {
                     }
                 }
             }
-        } else {
-            indexingPoll?.invalidate()
+        } else if let poll = indexingPoll {
+            poll.invalidate()
             indexingPoll = nil
+            if store.rowsAreFromIndexing { store.load() }
         }
     }
 }

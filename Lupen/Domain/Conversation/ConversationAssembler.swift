@@ -83,7 +83,13 @@ final class ConversationAssembler {
 
     // MARK: - Init
 
-    init() {}
+    /// False where only the grouping into Turns is wanted. Finding the files
+    /// that a text mentions takes about as long as all the rest.
+    private let resolvesAttachments: Bool
+
+    init(resolvesAttachments: Bool = true) {
+        self.resolvesAttachments = resolvesAttachments
+    }
 
     /// Clears every index.
     func reset() {
@@ -189,7 +195,7 @@ final class ConversationAssembler {
                 }
             }
 
-            let step = StepBuilder.build(from: entry)
+            let step = StepBuilder.build(from: entry, findsMentionedFiles: resolvesAttachments)
             recordUnknownStopReasonIfNeeded(in: step)
             if let mid = entry.messageId {
                 stepUuidByMessageId[StepKey(sessionId: entry.sessionId, uuid: mid)] = entry.uuid
@@ -221,7 +227,7 @@ final class ConversationAssembler {
     /// Merges assistant entries that share a messageId at the block level.
     /// Keeps the first entry's tokens/cost to avoid double-counting.
     private func mergeAssistant(existing: Step, withNew new: RichEntry) -> Step {
-        let newStep = StepBuilder.build(from: new)
+        let newStep = StepBuilder.build(from: new, findsMentionedFiles: resolvesAttachments)
 
         let mergedText: String? = {
             switch (existing.text, newStep.text) {
@@ -361,8 +367,9 @@ final class ConversationAssembler {
     func turns(in sessionId: String) -> [Turn] {
         let turnIds = turnIdsBySession[sessionId] ?? []
         let unsorted = turnIds.map { buildTurn(sessionId: sessionId, turnId: $0, isInterrupted: false) }
+        // A set has no order of its own to settle a tie with.
         let sorted = unsorted.sorted {
-            ($0.startTime ?? .distantPast) < ($1.startTime ?? .distantPast)
+            ($0.startTime ?? .distantPast, $0.id) < ($1.startTime ?? .distantPast, $1.id)
         }
         return sorted.map { turn in
             let interrupted = turn.steps.contains { $0.kind == .interruption }
@@ -622,6 +629,8 @@ final class ConversationAssembler {
             }
         }
 
+        // Steps of the same moment end up in the order they are moved in.
+        candidateOrphans.sort { $0.turnId < $1.turnId }
         for (sessionId, orphanTurnId) in candidateOrphans {
             let turnKey = TurnKey(sessionId: sessionId, turnId: orphanTurnId)
             guard let stepUuids = stepUuidsByTurnKey[turnKey] else { continue }
@@ -718,6 +727,7 @@ final class ConversationAssembler {
     /// writer passes the Step value it's about to store; we replace
     /// it with the attachment-augmented copy before the write.
     private func resolvedStepForStorage(_ step: Step) -> Step {
+        guard resolvesAttachments else { return step }
         let toolNameByUseId = toolNameByUseIdBySession[step.sessionId] ?? [:]
         var diagnostics: [String] = []
         let refs = AttachmentResolver.resolve(

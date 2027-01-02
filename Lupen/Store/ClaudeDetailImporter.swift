@@ -111,6 +111,8 @@ struct ClaudeDetailImporter: Sendable {
         /// True when every file of the unit was imported and the unit
         /// session's shell was promoted to `complete`.
         var unitComplete = false
+        /// Where reading the transcript started when only its end was read.
+        var tailOffset: Int64?
     }
 
     let writer: any ImportWriting
@@ -125,6 +127,7 @@ struct ClaudeDetailImporter: Sendable {
     ) throws -> Outcome {
         var outcome = Outcome()
         guard !unit.files.isEmpty else { return outcome }
+        if let tail = try importTail(of: unit, isCancelled: isCancelled) { return tail }
 
         // Pass 1: stream-decode every file of the unit.
         var parses: [FileParse] = []
@@ -145,23 +148,12 @@ struct ClaudeDetailImporter: Sendable {
         // PKs, so one replayed line was a guaranteed SQLITE_CONSTRAINT:
         // the whole unit threw, stayed `incomplete`, and re-queued on
         // every rescan — the forever-pending sessions in Verify Costs.
-        // First occurrence wins; parents sort before children in
-        // `unit(forSessionRawId:)`, so the authoritative transcript
-        // owns the row and replayed copies drop (also keeps replayed
-        // usage out of the cost sums).
-        var seenEntries = Set<OriginKey>()
-        var seenLinks = Set<OriginKey>()
-        var seenLocators = Set<OriginKey>()
-        for index in parses.indices {
-            parses[index].dropReplayedLines(
-                entrySeen: &seenEntries, linkSeen: &seenLinks, locatorSeen: &seenLocators
-            )
-        }
+        Self.dropReplayedLines(in: &parses)
 
         // Pass 2: assemble the whole unit in one fresh assembler —
         // exactly the legacy semantics (cross-file merge by entry
         // sessionId, sidechain turns, messageId merges, orphan repair).
-        let assembler = ConversationAssembler()
+        let assembler = ConversationAssembler(resolvesAttachments: false)
         var originByKey: [OriginKey: Int] = [:]
         var allEntries: [RichEntry] = []
         for (index, parse) in parses.enumerated() {
@@ -254,13 +246,14 @@ struct ClaudeDetailImporter: Sendable {
 
     // MARK: - Pass 1: per-file streaming parse
 
-    private struct FileParse {
+    struct FileParse {
         let file: ClaudeImportUnit.SourceFile
         let path: String
         let byteSize: Int64
         let modifiedAt: Date?
         var lineCount = 0
-        var rejectedLineCount = 0
+        /// Ordinals of the lines that could not be used.
+        var rejectedLines: [Int] = []
         var entries: [RichEntry] = []
         var rawParentLinks: [RichEntryDecoder.ParentLink] = []
         var parentLinks: [StoreParentLinkRow] = []
@@ -285,7 +278,7 @@ struct ClaudeDetailImporter: Sendable {
                 modifiedAt: modifiedAt,
                 fingerprint: StoreSourceFingerprint.make(byteSize: byteSize, modifiedAt: modifiedAt),
                 lineCount: lineCount,
-                rejectedLineCount: rejectedLineCount,
+                rejectedLineCount: rejectedLines.count,
                 sessionRawId: file.isSubagent
                     ? (file.subagentParentRawId ?? primaryRawSessionId ?? unit.sessionRawId)
                     : (primaryRawSessionId ?? unit.sessionRawId),
@@ -295,24 +288,11 @@ struct ClaudeDetailImporter: Sendable {
             )
         }
 
-        /// Drops lines whose identity already appeared earlier in the
-        /// unit (compact-subagent replays). Three independent seen-sets
-        /// — `parentLinks` is a SUPERSET of `entries` (header-only
-        /// lines link too) and `rawLocators` keys on ownerId, so
-        /// filtering all three through one set would orphan link rows.
-        /// `rawParentLinks` is left alone on purpose: it only feeds
-        /// the assembler's graft registry, which upserts — and the 6.6
-        /// lesson is to not hand-prune graft inputs.
-        mutating func dropReplayedLines(
-            entrySeen: inout Set<OriginKey>,
-            linkSeen: inout Set<OriginKey>,
-            locatorSeen: inout Set<OriginKey>
+        /// Header-only lines and raw locators have independent keys.
+        /// Keep all raw parent links for the assembler's graft registry.
+        mutating func dropReplayedReferences(
+            linkSeen: inout Set<OriginKey>, locatorSeen: inout Set<OriginKey>
         ) {
-            entries.removeAll { entry in
-                !entrySeen.insert(
-                    OriginKey(sessionId: entry.sessionId, uuid: entry.uuid)
-                ).inserted
-            }
             parentLinks.removeAll { link in
                 !linkSeen.insert(
                     OriginKey(sessionId: link.sessionId, uuid: link.uuid)
@@ -324,14 +304,50 @@ struct ClaudeDetailImporter: Sendable {
                 ).inserted
             }
         }
+
+        mutating func drop(_ isDropped: (String) -> Bool) {
+            entries.removeAll { isDropped($0.uuid) }
+            parentLinks.removeAll { isDropped($0.uuid) }
+            rawLocators.removeAll { isDropped($0.ownerId) }
+        }
     }
 
-    private struct OriginKey: Hashable {
+    struct OriginKey: Hashable {
         let sessionId: String
         let uuid: String
     }
 
-    private func parseFile(_ file: ClaudeImportUnit.SourceFile) -> FileParse? {
+    /// Keep the first transcript, link and locator. A sibling subagent may
+    /// carry the final usage for the very same streamed assistant line.
+    static func dropReplayedLines(in parses: inout [FileParse]) {
+        var origins: [OriginKey: (file: Int, row: Int)] = [:]
+        var links = Set<OriginKey>(), locators = Set<OriginKey>()
+        for index in parses.indices {
+            let entries = parses[index].entries
+            parses[index].entries = []
+            parses[index].entries.reserveCapacity(entries.count)
+            for entry in entries {
+                let key = OriginKey(sessionId: entry.sessionId, uuid: entry.uuid)
+                guard let origin = origins[key] else {
+                    origins[key] = (index, parses[index].entries.count)
+                    parses[index].entries.append(entry)
+                    continue
+                }
+                let first = parses[origin.file].entries[origin.row]
+                guard entry.entryType == .assistant, first.entryType == .assistant,
+                      entry.requestId == first.requestId, entry.usage != nil,
+                      first.usage == nil || isBetter(entry, than: first) else { continue }
+                parses[origin.file].entries[origin.row].adoptUsage(from: entry)
+            }
+            parses[index].dropReplayedReferences(linkSeen: &links, locatorSeen: &locators)
+        }
+    }
+
+    /// Reads `file` from the line that starts at `offset`, which is number
+    /// `firstLine` of the file.
+    func parseFile(
+        _ file: ClaudeImportUnit.SourceFile, from offset: Int64 = 0, firstLine: Int = 0
+    ) -> FileParse? {
         guard let values = try? file.url.resourceValues(
             forKeys: [.fileSizeKey, .contentModificationDateKey]
         ), let size = values.fileSize else { return nil }
@@ -342,10 +358,17 @@ struct ClaudeDetailImporter: Sendable {
             byteSize: Int64(size),
             modifiedAt: values.contentModificationDate
         )
+        parse.lineCount = firstLine
         let slugDecoder = JSONDecoder()
+        var agentCalls: Set<String> = []
 
-        JSONLLineReader.streamLineRecords(from: file.url) { record in
+        JSONLLineReader.streamLineRecords(from: file.url, offset: UInt64(offset)) { read in
+            let record = JSONLLineReader.LineRecord(
+                data: read.data, byteOffset: read.byteOffset,
+                lineOrdinal: firstLine + read.lineOrdinal, isTerminated: read.isTerminated
+            )
             parse.lineCount += 1
+            if EntryFilter.isRequestLog(record.data) { return true }
 
             if parse.slug == nil,
                record.data.range(of: Self.slugKeyPattern) != nil,
@@ -357,8 +380,13 @@ struct ClaudeDetailImporter: Sendable {
                let lpu = (try? slugDecoder.decode(LogicalParentProbe.self, from: record.data))?.logicalParentUuid {
                 parse.logicalParentUuid = lpu
             }
-            if !file.isSubagent, Self.mightCarryAgentLinkage(record.data) {
-                parse.linkerCandidateLines.append(record.data)
+            if !file.isSubagent {
+                if Self.mightCallAgent(record.data) {
+                    agentCalls.formUnion(SubAgentLinker.callIds(in: record.data))
+                    parse.linkerCandidateLines.append(record.data)
+                } else if !agentCalls.isEmpty, Self.hasResult(of: agentCalls, in: record.data) {
+                    parse.linkerCandidateLines.append(record.data)
+                }
             }
 
             let (outcome, header, extraRejections) =
@@ -382,7 +410,8 @@ struct ClaudeDetailImporter: Sendable {
             }
 
             switch outcome {
-            case .entry(let entry):
+            case .entry(var entry):
+                entry.rawJSON = Data()
                 if parse.primaryRawSessionId == nil {
                     parse.primaryRawSessionId = entry.sessionId
                 }
@@ -395,9 +424,11 @@ struct ClaudeDetailImporter: Sendable {
                     byteLength: Int64(record.data.count),
                     lineNumber: record.lineOrdinal
                 ))
+            case .drop(.malformedJSON) where !record.isTerminated:
+                parse.lineCount -= 1   // Still being written; the next import has it whole.
             case .drop(let rejection):
                 if rejection.severity != .info {
-                    parse.rejectedLineCount += 1
+                    parse.rejectedLines.append(record.lineOrdinal)
                     parse.diagnostics.append(Self.diagnosticRow(
                         rejection, sessionId: header.sessionId, record: record
                     ))
@@ -418,21 +449,33 @@ struct ClaudeDetailImporter: Sendable {
 
     private static let slugKeyPattern = Data("\"slug\"".utf8)
     private static let logicalParentKeyPattern = Data("\"logicalParentUuid\"".utf8)
-    private static let toolResultPattern = Data("\"tool_result\"".utf8)
+    private static let resultIdKeyPattern = Data("\"tool_use_id\"".utf8)
     private static let toolUsePattern = Data("\"tool_use\"".utf8)
     private static let agentNamePattern = Data("\"Agent\"".utf8)
     private static let workflowNamePattern = Data("\"Workflow\"".utf8)
 
-    /// Cheap byte prefilter so the whole file never has to be buffered
+    /// Cheap byte prefilters so the whole file never has to be buffered
     /// for `SubAgentLinker` (memory-audit P1). Superset is fine — the
     /// linker fully decodes whatever it is given; pairing is by
     /// tool_use_id, not adjacency, so dropping unrelated lines between
     /// candidates is safe.
-    private static func mightCarryAgentLinkage(_ line: Data) -> Bool {
-        if line.range(of: toolResultPattern) != nil { return true }
+    private static func mightCallAgent(_ line: Data) -> Bool {
         guard line.range(of: toolUsePattern) != nil else { return false }
         return line.range(of: agentNamePattern) != nil
             || line.range(of: workflowNamePattern) != nil
+    }
+
+    /// Results of other tools are most of a transcript.
+    static func hasResult(of calls: Set<String>, in line: Data) -> Bool {
+        var rest = line[...]
+        while let key = rest.range(of: resultIdKeyPattern) {
+            rest = rest[key.upperBound...]
+            // Written in another way than Claude Code does: leave it to the linker.
+            guard rest.starts(with: [UInt8(ascii: ":"), UInt8(ascii: "\"")]) else { return true }
+            let id = rest.dropFirst(2).prefix { $0 != UInt8(ascii: "\"") }
+            if id.contains(UInt8(ascii: "\\")) || calls.contains(String(decoding: id, as: UTF8.self)) { return true }
+        }
+        return false
     }
 
     private static func diagnosticRow(
@@ -461,7 +504,7 @@ struct ClaudeDetailImporter: Sendable {
 
     // MARK: - Pass 3a: billable request rows
 
-    private func appendRequestRows(
+    func appendRequestRows(
         parses: [FileParse],
         originByKey: [OriginKey: Int],
         payloads: inout [StoreSourcePayload],
@@ -542,7 +585,7 @@ struct ClaudeDetailImporter: Sendable {
 
     // MARK: - Pass 3b: turns / steps / FTS
 
-    private func appendConversationRows(
+    func appendConversationRows(
         turnsBySession: [String: [Turn]],
         originByKey: [OriginKey: Int],
         linksBySession: [String: [SubAgentLinker.Link]],
@@ -638,7 +681,7 @@ struct ClaudeDetailImporter: Sendable {
 
     // MARK: - Pass 3c: subagent links (parent files only)
 
-    private func appendSubagentLinkRows(
+    func appendSubagentLinkRows(
         parses: [FileParse],
         unit: ClaudeImportUnit,
         turnsBySession: [String: [Turn]],
@@ -800,7 +843,7 @@ struct ClaudeDetailImporter: Sendable {
         }
     }
 
-    private static func scoped(_ rawSessionId: String) -> String {
+    static func scoped(_ rawSessionId: String) -> String {
         ProviderScopedID.normalize(rawSessionId, defaultProvider: .claudeCode)
     }
 }

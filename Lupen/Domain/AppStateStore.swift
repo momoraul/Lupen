@@ -111,9 +111,6 @@ final class AppStateStore: @unchecked Sendable {
     var effectiveProjectsDirectory: URL {
         projectsDirectoryOverride ?? claudeProvider.defaultSourceRoot
     }
-    var codexHomeForSkillCatalog: URL {
-        CodexSessionDiscovery().codexHome.standardizedFileURL
-    }
 
     private let launchDiagnosticsConfig: LaunchDiagnosticsConfig
     private let usageVerificationQueue: DispatchQueue
@@ -190,11 +187,24 @@ final class AppStateStore: @unchecked Sendable {
     /// selection all agree.
     func setActiveSourceForProjectionSwap(_ source: SessionSource) {
         if activeSource != source {
-            // A newly selected source may need a new driver. Do not leave the
-            // previous source's index available during that activation gap.
+            // A newly selected source may need a new driver and is read in the
+            // background. Nothing of the previous one may pass for its own
+            // meanwhile, and the sidebar cannot tell two sources of one kind apart.
             sqliteConversationSource = nil
+            clearProjection()
+            hasInitialData = false
+            loadingProgress = ""
         }
         activeSource = source
+    }
+
+    /// Leaves nothing of an index on screen until a driver shows one again.
+    func clearProjection() {
+        sessions = []
+        sessionListAggregates = [:]
+        sqliteTodayUsage = nil
+        diagnostics.restore(.empty)
+        isLoading = true
     }
 
     /// Public entry point for the active source usage audit. The source and its
@@ -215,6 +225,8 @@ final class AppStateStore: @unchecked Sendable {
             completion(.failure(.indexUnavailable(identity)))
             return
         }
+        importDelayedChanges?(nil)
+        let sessionsAwaitingImport = sessionsAwaitingImport
         let indexStore = indexSource.store
         let verifier = usageVerifier(for: source.kind)
         let providerName = source.kind.descriptor.displayName
@@ -243,11 +255,12 @@ final class AppStateStore: @unchecked Sendable {
                 )
 
                 let verifyStart = CFAbsoluteTimeGetCurrent()
-                let verification = try verifier.verify(
-                    report: scan.report,
-                    againstSQLite: indexStore
+                let awaitingImport = try sessionsAwaitingImport?() ?? []
+                let compared = try verifier.verify(report: scan.report, againstSQLite: indexStore)
+                let changed = try verifier.sessionsChanged(since: scan, source: source, indexedIn: indexStore)
+                let verification = compared.treatingAsPending(
+                    awaitingImport.union(changed), provider: source.kind
                 )
-                try verifier.validateSourceUnchanged(scan: scan, source: source)
                 let verifyElapsed = CFAbsoluteTimeGetCurrent() - verifyStart
                 let completedAt = Date()
                 let totalElapsed = completedAt.timeIntervalSince(startedAt)
@@ -483,6 +496,14 @@ final class AppStateStore: @unchecked Sendable {
     /// `sqliteConversationSource`; the argument is the raw session id.
     var prioritizeSessionImport: ((String) -> Void)?
 
+    /// Imports what a live session changed and the index has put off. nil
+    /// stands for every session. Installed alongside.
+    var importDelayedChanges: ((String?) -> Void)?
+
+    /// Raw ids of the sessions whose files hold more than the index does.
+    /// Reads the index, so not for the main thread. Installed alongside.
+    var sessionsAwaitingImport: (@Sendable () throws -> Set<String>)?
+
     /// True while today's numbers are known-incomplete (sources touched
     /// today still importing) — the status bar shows its placeholder
     /// instead of an undercounted figure.
@@ -577,6 +598,7 @@ final class AppStateStore: @unchecked Sendable {
     func filteredSessions(
         _ filter: SessionFilter,
         provider: ProviderKind? = nil,
+        titles: [SessionTitle] = [],
         now: Date = Date(),
         includeHiddenBillingSessions: Bool = false
     ) -> [Session] {
@@ -644,7 +666,8 @@ final class AppStateStore: @unchecked Sendable {
                 // prompt text.
                 if !filter.query.isEmpty {
                     return sessionMatchesQuery(
-                        session, query: filter.query, contentMatchIds: contentMatchIds
+                        session, title: titles.text(for: session),
+                        query: filter.query, contentMatchIds: contentMatchIds
                     )
                 }
                 return true
@@ -677,6 +700,7 @@ final class AppStateStore: @unchecked Sendable {
     /// noise every time a common word appeared in an answer.
     private func sessionMatchesQuery(
         _ session: Session,
+        title: String?,
         query: String,
         contentMatchIds: Set<String>? = nil
     ) -> Bool {
@@ -692,6 +716,7 @@ final class AppStateStore: @unchecked Sendable {
            slug.localizedCaseInsensitiveContains(query) {
             return true
         }
+        if let title, title.localizedCaseInsensitiveContains(query) { return true }
         if let customTitle = session.customTitle,
            customTitle.localizedCaseInsensitiveContains(query) {
             return true

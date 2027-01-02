@@ -40,42 +40,31 @@ struct VerificationSourceIdentity: Sendable, Equatable {
     }
 }
 
-/// Path-private file-generation marker for one source scan. It hashes only
-/// normalized path, byte size, and modification time; file contents are not
-/// read a second time. Keeping just the digest makes the post-verify stability
-/// check O(1) retained memory and avoids exposing local paths in results.
+/// Size and modification time of every file of one source scan. The contents
+/// are not read a second time. It holds local paths, so it stays out of the
+/// results and reports.
 struct VerificationSourceManifest: Sendable, Equatable {
-    let fileCount: Int
-    let digest: String
+    private let generationByPath: [String: String]
 
-    init(files: [URL]) throws {
-        var hasher = SHA256()
-        for url in files.sorted(by: { $0.path < $1.path }) {
-            let values = try url.resourceValues(forKeys: [
-                .fileSizeKey,
-                .contentModificationDateKey,
-            ])
-            let path = url.standardizedFileURL.path
-            let byteSize = values.fileSize ?? -1
-            let modifiedAtMilliseconds = values.contentModificationDate.map {
-                Int64(($0.timeIntervalSince1970 * 1_000).rounded())
-            } ?? -1
-            let record = "\(path.utf8.count):\(path)\0\(byteSize)\0\(modifiedAtMilliseconds)\0"
-            hasher.update(data: Data(record.utf8))
-        }
-        self.fileCount = files.count
-        self.digest = Self.hex(hasher.finalize())
+    init(files: [URL]) {
+        generationByPath = Dictionary(
+            files.map { url in
+                let values = try? url.resourceValues(forKeys: [.fileSizeKey, .contentModificationDateKey])
+                let modified = values?.contentModificationDate?.timeIntervalSince1970
+                return (
+                    url.standardizedFileURL.path,
+                    "\(values?.fileSize ?? -1) \(modified.map { Int64(($0 * 1_000).rounded()) } ?? -1)"
+                )
+            },
+            uniquingKeysWith: { first, _ in first }
+        )
     }
 
-    private static func hex(_ digest: SHA256.Digest) -> String {
-        let hex = Array("0123456789abcdef".utf8)
-        var bytes: [UInt8] = []
-        bytes.reserveCapacity(64)
-        for byte in digest {
-            bytes.append(hex[Int(byte >> 4)])
-            bytes.append(hex[Int(byte & 0x0f)])
+    /// Files that were added, removed or written since `earlier`.
+    func changedPaths(since earlier: VerificationSourceManifest) -> Set<String> {
+        Set(generationByPath.keys).union(earlier.generationByPath.keys).filter {
+            generationByPath[$0] != earlier.generationByPath[$0]
         }
-        return String(decoding: bytes, as: UTF8.self)
     }
 }
 
@@ -95,7 +84,6 @@ enum VerificationSourceError: Error, LocalizedError, Sendable, Equatable {
     case rootUnreadable(VerificationSourceIdentity)
     case discoveryIncomplete(VerificationSourceIdentity)
     case noLogs(VerificationSourceIdentity)
-    case sourceChangedDuringVerification(VerificationSourceIdentity)
 
     var source: VerificationSourceIdentity? {
         switch self {
@@ -105,8 +93,7 @@ enum VerificationSourceError: Error, LocalizedError, Sendable, Equatable {
              .rootNotDirectory(let source),
              .rootUnreadable(let source),
              .discoveryIncomplete(let source),
-             .noLogs(let source),
-             .sourceChangedDuringVerification(let source):
+             .noLogs(let source):
             return source
         }
     }
@@ -125,8 +112,6 @@ enum VerificationSourceError: Error, LocalizedError, Sendable, Equatable {
             return "Verification source '\(source.name)' (\(source.id)) could not be scanned completely."
         case .noLogs(let source):
             return "Verification source '\(source.name)' (\(source.id)) contains no session logs."
-        case .sourceChangedDuringVerification(let source):
-            return "Verification source '\(source.name)' (\(source.id)) changed during verification. Run it again."
         }
     }
 }
@@ -161,7 +146,7 @@ enum VerificationSourceScope {
     }
 
     static func manifest(for source: SessionSource) throws -> VerificationSourceManifest {
-        try VerificationSourceManifest(files: files(for: source))
+        VerificationSourceManifest(files: try files(for: source))
     }
 
     private static func validateRoot(

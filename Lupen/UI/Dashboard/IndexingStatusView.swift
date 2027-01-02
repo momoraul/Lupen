@@ -22,7 +22,8 @@ import AppKit
 ///  - `.banner` a "preliminary results" strip atop Verify Costs.
 ///
 /// Renders nothing (zero intrinsic height) when no scan/import is in flight,
-/// so the host layout collapses it away automatically.
+/// so the host layout collapses it away automatically. The footer also stays
+/// away while the index only catches up with sessions in use.
 struct IndexingStatusView: View {
 
     enum Style { case footer, banner }
@@ -33,7 +34,7 @@ struct IndexingStatusView: View {
     var body: some View {
         if store.isIndexing {
             switch style {
-            case .footer: footer
+            case .footer: if !store.launchProgress.isRoutineUpdate { footer }
             case .banner: banner
             }
         }

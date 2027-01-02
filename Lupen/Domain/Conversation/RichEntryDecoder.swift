@@ -46,8 +46,41 @@ enum RichEntryDecoder {
     /// but older/variant versions may omit them — try both formats. Formatter
     /// instances are cached via `static let` (see above).
     static func parseTimestamp(_ s: String) -> Date? {
+        if let d = plainTimestamp(s) { return d }
         if let d = iso8601Fractional.date(from: s) { return d }
         return iso8601NoFractional.date(from: s)
+    }
+
+    /// `2026-06-01T14:00:00.000Z`, the one form that Claude Code writes,
+    /// worked out by hand: even a cached formatter was a tenth of an import.
+    /// Anything else returns nil and is left to the formatters.
+    static func plainTimestamp(_ s: String) -> Date? {
+        var s = s
+        return s.withUTF8 { c -> Date? in
+            guard c.count == 24, c[4] == 0x2D, c[7] == 0x2D, c[10] == 0x54, c[13] == 0x3A,
+                  c[16] == 0x3A, c[19] == 0x2E, c[23] == 0x5A else { return nil }
+            func number(_ range: Range<Int>) -> Int? {
+                var value = 0
+                for i in range {
+                    guard (0x30...0x39).contains(c[i]) else { return nil }
+                    value = value * 10 + Int(c[i] - 0x30)
+                }
+                return value
+            }
+            guard let year = number(0..<4), let month = number(5..<7), let day = number(8..<10),
+                  let hour = number(11..<13), let minute = number(14..<16), let second = number(17..<19),
+                  let millisecond = number(20..<23),
+                  (1970...2099).contains(year), (1...12).contains(month),
+                  // 29 February is left to the formatters.
+                  (1...(month == 2 ? 28 : 30 + (month + month / 8) % 2)).contains(day), hour < 24, minute < 60, second < 60 else { return nil }
+            // Days since 1970, with years that start in March so that the
+            // leap day comes last.
+            let y = month > 2 ? year : year - 1
+            let days = y * 365 + y / 4 - y / 100 + y / 400
+                + (153 * (month > 2 ? month - 3 : month + 9) + 2) / 5 + day - 1 - 719_468
+            let seconds = days * 86_400 + hour * 3_600 + minute * 60 + second
+            return Date(timeIntervalSince1970: Double(seconds * 1_000 + millisecond) / 1_000)
+        }
     }
 
     /// Lightweight parent link — extracts `(sessionId, uuid) → parentUuid` from
@@ -266,7 +299,27 @@ enum RichEntryDecoder {
         // sessionId + version BEFORE "type", pushing the marker past
         // the 200-byte prefix window — full-decode silent drop is the
         // backstop.
-        "progress"
+        "progress",
+        // What was sent to the API. Repeats the conversation; the importer
+        // skips these before it gets here (`EntryFilter.isRequestLog`).
+        "api-request",
+        "api-request-blob",
+        "api-request-shape",
+        // A tool call as it starts. The assistant line has the same call.
+        "call-started",
+        // Like `file-history-snapshot`, for one file.
+        "file-history-delta",
+        // Running totals of the session (durations, lines, cost). No usage
+        // per request, which is what our cost comes from.
+        "cost-state",
+        // Lists of tool names, published pages and related sessions.
+        "tools-used",
+        "frame-link",
+        "artifact-autoreact-ledger",
+        "artifact-comment-monitor",
+        "data-flow-records",
+        "data-flow-incomplete",
+        "derived-from"
     ]
 
     static func decodeDetailed(_ data: Data) -> DecodeOutcome {

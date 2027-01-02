@@ -57,6 +57,30 @@ BUILD_NUM="$(grep -E '^CURRENT_PROJECT_VERSION' Config/Shared.xcconfig | sed -E 
 [ -n "$VERSION" ] || die "could not read MARKETING_VERSION from Config/Shared.xcconfig"
 log "Releasing $APP_NAME $VERSION (build $BUILD_NUM)"
 
+# ── Re-run guard ─────────────────────────────────────────────────────────
+# A rebuild is never byte-identical (timestamps, notarization ticket), so the
+# DMG's sha256, Sparkle signature and size all change — and the `rm -rf` below
+# deletes the original, leaving nothing to compare against. Anything already
+# derived from the first build (docs/appcast.xml, the Homebrew cask, a
+# published release asset) then points at a file that no longer exists.
+# The item file is written only after staple validation, so it marks a run
+# that finished; a run that died earlier leaves no marker and retries freely.
+DONE_MARKER="$APPCAST_DIR/item-$VERSION.xml"
+if [ -e "$DONE_MARKER" ]; then
+  [ "${FORCE:-0}" = "1" ] || die "$APP_NAME $VERSION was already built successfully:
+     $DONE_MARKER
+     $APPCAST_DIR/$APP_NAME-$VERSION.dmg
+
+  Still publishing $VERSION? You do not need this script again — use the DMG
+  and item file above.
+
+  Genuinely need a fresh build?  FORCE=1 Tools/release.sh
+  Then re-derive EVERY digest from the new DMG: the cask's sha256, and the
+  enclosure's edSignature + length from the new item-$VERSION.xml. If the old
+  DMG is already a published release asset, replace that asset too."
+  printf "\033[1;33m⚠ FORCE=1 — rebuilding %s. Every digest derived from the previous build is now stale.\033[0m\n" "$VERSION"
+fi
+
 # ── Preflight ────────────────────────────────────────────────────────────
 security find-identity -v -p codesigning | grep -q "Developer ID Application" \
   || die "no Developer ID Application identity in keychain (setup step 1)"
@@ -159,10 +183,22 @@ cat <<DONE
    DMG  : $DMG
    item : $APPCAST_DIR/item-$VERSION.xml   (paste into appcast.xml's <channel>)
 
-Next:
-  1. Add the <item> above to docs/appcast.xml and publish it + the DMG to
-     $APPCAST_BASE_URL (GitHub Pages or a GitHub Release the appcast points to).
-  2. Create a GitHub Release tagged v$VERSION and attach the DMG.
-  3. (If a Homebrew cask exists) bump its version + sha256:
+Next — do NOT run this script again for $VERSION: a rebuild changes the DMG's
+sha256, Sparkle signature and size, invalidating anything already published.
+
+  1. Create the GitHub Release and upload the DMG FIRST, so the digests you
+     commit next describe a file that is already published:
+       GH_HOST=github.com gh release create v$VERSION "$DMG" --title "$APP_NAME v$VERSION" \\
+         --target "\$(git rev-parse origin/main)" --notes "<changelog summary>"
+     (--target takes a branch name or the FULL 40-char SHA; an abbreviated
+      SHA fails with HTTP 422.)
+
+  2. Cross-check before committing anything — the uploaded digest and size
+     must equal the local ones. If they differ, this script ran twice:
+       GH_HOST=github.com gh release view v$VERSION --json assets --jq '.assets[]|{name,size,digest}'
        shasum -a 256 "$DMG"
+       grep -o 'length="[0-9]*"' "$APPCAST_DIR/item-$VERSION.xml"
+
+  3. Only then: paste item-$VERSION.xml into docs/appcast.xml (newest first),
+     bump the Homebrew cask's version + sha256, commit, push.
 DONE

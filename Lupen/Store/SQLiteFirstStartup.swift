@@ -29,23 +29,25 @@ enum SessionShellProjection {
             cursor = page.nextCursor
         } while cursor != nil
 
-        return rows.map { row in
-            Session(
-                id: row.id,
-                provider: provider,
-                rawSessionId: row.rawId,
-                requests: [],
-                projectPath: row.projectPath,
-                isVisibleInSessionList: row.visible,
-                cachedTitle: row.cachedTitle,
-                customTitle: row.customTitle,
-                shellStartTime: row.startTime,
-                shellEndTime: row.endTime,
-                shellSlug: row.slug,
-                shellGitBranch: row.lastGitBranch,
-                shellFirstPrompt: row.firstPrompt
-            )
-        }
+        return rows.map { session($0, provider: provider) }
+    }
+
+    static func session(_ row: StoreSessionRow, provider: ProviderKind) -> Session {
+        Session(
+            id: row.id,
+            provider: provider,
+            rawSessionId: row.rawId,
+            requests: [],
+            projectPath: row.projectPath,
+            isVisibleInSessionList: row.visible,
+            cachedTitle: row.cachedTitle,
+            customTitle: row.customTitle,
+            shellStartTime: row.startTime,
+            shellEndTime: row.endTime,
+            shellSlug: row.slug,
+            shellGitBranch: row.lastGitBranch,
+            shellFirstPrompt: row.firstPrompt
+        )
     }
 }
 
@@ -74,6 +76,13 @@ final class SQLiteFirstStartup: @unchecked Sendable {
     private let fileWatcher = FileWatcher()
     private var wallClockObserver: NSObjectProtocol?
     private var lastRefresh: Date = .distantPast
+    /// Refreshes are numbered as they start, so one that was overtaken while
+    /// it read is not shown over a newer one. Main-actor access only.
+    private var startedRefreshes = 0
+    private var shownRefresh = 0
+    /// The step being taken: an event being applied, or a first read.
+    /// Main-actor access only.
+    private var applying: Task<Void, Never>?
     private var refreshScheduled = false
     private var rescanScheduled = false
     /// Convergence guard for the menu-bar today snapshot (3.3 stale-flag
@@ -89,18 +98,24 @@ final class SQLiteFirstStartup: @unchecked Sendable {
     /// (a live append) keep showing the number instead of the "…"
     /// placeholder. Resets on day rollover. Main-actor access only.
     private var todayUsageLatch = TodayUsageLatch()
-    private var pendingPriorityIds: Set<String> = []
+    private var selectedRawSessionId: String?
+    private var changedPaths: Set<String> = []
+    private var filesCameOrWent = false
+    /// The index held everything once, so later imports are routine. Main-actor
+    /// access only.
+    private var didFinishIndexing = false
+    /// More sessions than anyone works in at a time are worth showing.
+    private static let routineUnitLimit = 20
     /// Plan 3.5: provider switch = projection swap. An inactive driver
     /// keeps scanning/importing its database but never writes into
-    /// `AppStateStore`; activating it re-projects instantly from SQLite.
-    /// Main-actor access only.
+    /// `AppStateStore`; activating it shows what it showed last and reads
+    /// again in the background. Main-actor access only.
     private var isProjectionActive = true
+    private var lastShown: Projection?
     private var metadataInventoryIncomplete = false
     private var didRecordSidebarReady = false
-    /// 5.3c: cheap change guard so the diagnostics snapshot rebuild
-    /// (3 reads + 20-row map) runs only when the persisted issue
-    /// counts actually moved. Main-actor access only.
-    private var lastDiagnosticsFingerprint: (warning: Int, error: Int)?
+    /// The issue counts that `ParseDiagnostics` shows. Main-actor access only.
+    private var shownIssues: StoreSeverityCounts?
 
     init(
         source: ProviderIndexSource,
@@ -162,22 +177,29 @@ final class SQLiteFirstStartup: @unchecked Sendable {
             // finishes — a daily launch must not hold the sidebar blank
             // behind tens of thousands of file stats. A fresh index has
             // no rows yet; it becomes ready at the first scan completion.
-            self.refreshSessions(force: true)
-            if !appStore.sessions.isEmpty {
-                appStore.hasInitialData = true
-                appStore.isLoading = false
-                self.recordSidebarReadyIfNeeded(appStore: appStore, pendingUnits: nil)
-            }
+            self.serveIndexInBackground()
         }
         coordinator.start { [weak self] event in
             Task { @MainActor [weak self] in
-                self?.apply(event)
+                self?.inTurn { await $0.apply(event) }
             }
         }
         if isFileWatchingEnabled {
             startWatching()
         }
         observeWallClock()
+    }
+
+    @MainActor
+    private func serveIndexInBackground() {
+        inTurn {
+            await $0.refreshSessions(force: true)
+            guard $0.isProjectionActive, let appStore = $0.appStore,
+                  $0.didFinishIndexing || !appStore.sessions.isEmpty else { return }
+            appStore.hasInitialData = true
+            appStore.isLoading = false
+            $0.recordSidebarReadyIfNeeded(appStore: appStore, pendingUnits: nil)
+        }
     }
 
     func stop() {
@@ -201,20 +223,25 @@ final class SQLiteFirstStartup: @unchecked Sendable {
 
     // MARK: - Projection swap (plan 3.5)
 
-    /// Makes this driver the one rendering into `AppStateStore` and
-    /// re-projects immediately — the swap is a pair of SQLite reads,
-    /// never a parse.
+    /// Makes this driver the one rendering into `AppStateStore`. Never reads
+    /// while the caller waits: with a cold disk cache that takes seconds.
     @MainActor
     func activateProjection() {
         isProjectionActive = true
         installConversationSource()
-        refreshSessions(force: true)
+        shownIssues = nil   // The other driver has shown its own since.
         guard let appStore else { return }
-        appStore.hasInitialData = true
-        appStore.isLoading = false
+        if let lastShown {
+            appStore.sessions = lastShown.sessions
+            appStore.sessionListAggregates = lastShown.aggregates
+            appStore.isLoading = false
+        }
+        // The progress on screen is the other driver's.
+        appStore.launchProgress = .transition(to: didFinishIndexing ? .done : .indexing)
         if metadataInventoryIncomplete {
             presentIncompleteMetadataState(on: appStore)
         }
+        serveIndexInBackground()
     }
 
     /// Background indexing continues; only the store writes stop.
@@ -287,17 +314,36 @@ final class SQLiteFirstStartup: @unchecked Sendable {
     /// `repairCorruptIndex()`).
     @MainActor
     private func resetProjectionForRebuild() {
+        didFinishIndexing = false
+        lastShown = nil
+        shownRefresh = startedRefreshes   // One that is reading still has the old rows.
         guard isProjectionActive, let appStore else { return }
-        appStore.sessions = []
-        appStore.sessionListAggregates = [:]
-        appStore.diagnostics.restore(.empty)
-        lastDiagnosticsFingerprint = nil
-        appStore.sqliteTodayUsage = nil
-        appStore.isLoading = true
+        appStore.clearProjection()
+        shownIssues = nil
         var progress = LaunchProgress()
         progress.phase = .scanningFiles
         progress.startedAt = Date()
         appStore.launchProgress = progress
+    }
+
+    var conversationSource: SQLiteConversationSource {
+        SQLiteConversationSource(
+            store: coordinator.store,
+            provider: provider,
+            sourceId: sourceId,
+            indexedRoot: source.root
+        )
+    }
+
+    /// Ends the rest of a session, or of all of them.
+    var importDelayedChanges: (String?) -> Void {
+        { [coordinator] rawSessionId in
+            if let rawSessionId {
+                coordinator.endRest(sessionRawId: rawSessionId)
+            } else {
+                coordinator.endAllRests()
+            }
+        }
     }
 
     /// Routes the conversation outline to this driver's index
@@ -305,15 +351,13 @@ final class SQLiteFirstStartup: @unchecked Sendable {
     /// projection-active driver owns the store's conversation reads.
     @MainActor
     private func installConversationSource() {
-        appStore?.sqliteConversationSource = SQLiteConversationSource(
-            store: coordinator.store,
-            provider: provider,
-            sourceId: sourceId,
-            indexedRoot: source.root
-        )
+        appStore?.sqliteConversationSource = conversationSource
         appStore?.prioritizeSessionImport = { [weak self] rawSessionId in
             self?.prioritizeSelectedSession(rawSessionId)
         }
+        appStore?.importDelayedChanges = importDelayedChanges
+        let coordinator = coordinator
+        appStore?.sessionsAwaitingImport = { try coordinator.sessionsAwaitingImport() }
     }
 
     /// Plan §1 import priority ② — the user selected a session, so its
@@ -322,6 +366,11 @@ final class SQLiteFirstStartup: @unchecked Sendable {
     /// incomplete): `prioritize` alone would re-queue ALREADY-imported
     /// units and re-import a session on every click.
     func prioritizeSelectedSession(_ rawSessionId: String) {
+        // The list selects its row again whenever it reloads.
+        if rawSessionId != selectedRawSessionId {
+            selectedRawSessionId = rawSessionId
+            coordinator.endRest(sessionRawId: rawSessionId)
+        }
         let store = coordinator.store
         let coordinator = self.coordinator
         DispatchQueue.global(qos: .userInitiated).async {
@@ -340,11 +389,11 @@ final class SQLiteFirstStartup: @unchecked Sendable {
 
     // MARK: - Live updates (plan 3.4)
 
-    /// FSEvents → debounced rescan: the scanner demotes exactly the
-    /// changed sources, the coordinator re-queues their units, and the
-    /// touched session jumps the queue so an open conversation updates
-    /// first. Units always restart from byte 0 (G13) — re-import is
-    /// idempotent, so there is no tail-cursor state to corrupt.
+    /// FSEvents → debounced note to the coordinator: it demotes exactly the
+    /// changed sources, re-queues their units, and lets the touched session
+    /// jump the queue so an open conversation updates first. Re-import is
+    /// idempotent: a unit restarts from byte 0 (G13) unless the index shows that
+    /// only the end of a session is new (`ClaudeTailImporter`).
     private func startWatching() {
         let directory: URL
         switch source {
@@ -359,18 +408,16 @@ final class SQLiteFirstStartup: @unchecked Sendable {
                 self?.handleFileEvent(url: nil)
             }
         )
-        fileWatcher.startWatching(directory: directory)
+        fileWatcher.startWatching(directory: directory, followsFolders: provider == .claudeCode)
     }
 
     private func handleFileEvent(url: URL?) {
         Task { @MainActor [weak self] in
             guard let self else { return }
-            if let url,
-               let sourceRow = try? self.coordinator.store.sourceFile(
-                   path: url.standardizedFileURL.path
-               ),
-               let sessionRawId = sourceRow.sessionRawId {
-                self.pendingPriorityIds.insert(sessionRawId)
+            if let url {
+                self.changedPaths.insert(url.standardizedFileURL.path)
+            } else {
+                self.filesCameOrWent = true
             }
             self.scheduleRescan()
         }
@@ -385,14 +432,11 @@ final class SQLiteFirstStartup: @unchecked Sendable {
             try? await Task.sleep(nanoseconds: UInt64(delay * 1_000_000_000))
             guard let self else { return }
             self.rescanScheduled = false
-            let priorityIds = self.pendingPriorityIds
-            self.pendingPriorityIds.removeAll()
-            // Rescan first (FIFO on the coordinator queue), then jump
-            // the touched sessions ahead of the re-queued backlog.
-            self.coordinator.requestRescan()
-            for sessionRawId in priorityIds.sorted() {
-                self.coordinator.prioritize(sessionRawId: sessionRawId)
-            }
+            self.coordinator.noteChanges(
+                paths: self.changedPaths, filesCameOrWent: self.filesCameOrWent
+            )
+            self.changedPaths = []
+            self.filesCameOrWent = false
         }
     }
 
@@ -401,6 +445,10 @@ final class SQLiteFirstStartup: @unchecked Sendable {
     /// without this guard every idle tick would re-queue it forever.
     /// Main-actor access only.
     private var staleCostRequeueAttempted: Set<String> = []
+    /// Prices come with the app, and what it imports gets the current ones.
+    /// So once a look at all requests finds nothing to do, no later one will.
+    /// Main-actor access only.
+    private var areCostsCurrent = false
 
     /// 6.8: `requests.pricing_version` rows older than the current
     /// `PricingTable.version` get their whole unit re-imported (turn
@@ -426,12 +474,12 @@ final class SQLiteFirstStartup: @unchecked Sendable {
         lineageResolveInFlight = true
         let store = coordinator.store
         DispatchQueue.global(qos: .utility).async { [weak self] in
-            let resolution = try? ClaudeContinuationResolver.run(store: store)
+            let didChange = (try? ClaudeContinuationResolver.run(store: store))?.didChange ?? false
             Task { @MainActor [weak self] in
                 guard let self else { return }
                 self.lineageResolveInFlight = false
-                if let resolution, !resolution.hidden.isEmpty {
-                    self.refreshSessions(force: true)
+                if didChange {
+                    await self.refreshSessions(force: true)
                 }
             }
         }
@@ -439,20 +487,22 @@ final class SQLiteFirstStartup: @unchecked Sendable {
 
     @MainActor
     private func requeueStaleCostSessionsOnce() {
+        guard !areCostsCurrent else { return }
         let store = coordinator.store
         let coordinator = self.coordinator
         DispatchQueue.global(qos: .utility).async { [weak self] in
-            guard let stale = try? store.sessionIdsWithStaleCosts(
-                pricingVersion: PricingTable.version
-            ), !stale.isEmpty else { return }
+            guard let stale = try? store.sessionIdsWithStaleCosts() else { return }
             Task { @MainActor [weak self] in
                 guard let self else { return }
                 let fresh = stale.filter { !self.staleCostRequeueAttempted.contains($0) }
-                guard !fresh.isEmpty else { return }
+                guard !fresh.isEmpty else {
+                    self.areCostsCurrent = true
+                    return
+                }
                 self.staleCostRequeueAttempted.formUnion(fresh)
                 LoggerService.shared.logFromAnyThread(
                     .info,
-                    "Re-importing \(fresh.count) session(s) priced at an old pricing-table version (now v\(PricingTable.version))",
+                    "Re-importing \(fresh.count) session(s) with costs from an older pricing table",
                     context: "Store"
                 )
                 for scopedId in fresh {
@@ -481,8 +531,18 @@ final class SQLiteFirstStartup: @unchecked Sendable {
 
     // MARK: - Main-actor projection application
 
+    /// One event after another, although each may wait for a read: what an
+    /// event says about the progress never shows before its rows do.
     @MainActor
-    private func apply(_ event: ProviderIndexEvent) {
+    private func inTurn(_ step: @escaping @MainActor (SQLiteFirstStartup) async -> Void) {
+        applying = Task { @MainActor [weak self, applying] in
+            await applying?.value
+            if let self { await step(self) }
+        }
+    }
+
+    @MainActor
+    private func apply(_ event: ProviderIndexEvent) async {
         if case .unitFailed(_, let sessionRawId, let message) = event {
             LoggerService.shared.logFromAnyThread(
                 .warning,
@@ -502,10 +562,16 @@ final class SQLiteFirstStartup: @unchecked Sendable {
             }
             return
         }
-        if case .metadataScanCompleted = event {
+        if case .metadataScanCompleted(_, let pendingUnits, let coverage) = event {
             metadataInventoryIncomplete = false
+            if pendingUnits == 0, coverage.isComplete {
+                didFinishIndexing = true
+            } else if coverage.importedSources == 0 {
+                didFinishIndexing = false   // wiped, so it is being built again
+            }
         }
         if case .idle = event {
+            didFinishIndexing = true
             // Pricing-table bumps without a schema bump leave imported
             // rows priced at the old version (6.8 — the fable rows sat
             // at $0 after a v1-priced rebuild). Once the queue drains,
@@ -519,8 +585,8 @@ final class SQLiteFirstStartup: @unchecked Sendable {
         guard isProjectionActive else { return }
         switch event {
         case .metadataScanCompleted(_, let pendingUnits, let coverage):
-            refreshSessions(force: true)
-            guard let appStore else { return }
+            await refreshSessions(force: true)
+            guard isProjectionActive, let appStore else { return }
             appStore.hasInitialData = true
             // Sidebar is usable from shells; detail imports continue in
             // the background with unit-counted coverage (3.6).
@@ -538,6 +604,7 @@ final class SQLiteFirstStartup: @unchecked Sendable {
             progress.phase = isSettled ? .done : .indexing
             progress.pendingUnits = pendingUnits
             progress.processedUnits = 0
+            progress.isRoutineUpdate = isRoutine(pendingUnits: pendingUnits, after: appStore.launchProgress)
             progress.startedAt = Date()
             appStore.launchProgress = progress
             if isSettled {
@@ -550,14 +617,29 @@ final class SQLiteFirstStartup: @unchecked Sendable {
                 resolveContinuationLineages()
             }
             recordSidebarReadyIfNeeded(appStore: appStore, pendingUnits: pendingUnits)
+        case .liveChangesQueued(_, let pendingUnits):
+            guard let appStore else { return }
+            if appStore.launchProgress.phase == .indexing {
+                appStore.launchProgress.pendingUnits += pendingUnits
+            } else {
+                var progress = LaunchProgress.transition(to: .indexing)
+                progress.pendingUnits = pendingUnits
+                progress.isRoutineUpdate = isRoutine(pendingUnits: pendingUnits, after: appStore.launchProgress)
+                appStore.launchProgress = progress
+            }
         case .unitImported:
-            refreshSessions(force: false)
-            if let appStore, appStore.launchProgress.phase == .indexing {
+            if appStore?.launchProgress.isRoutineUpdate == true {
+                // Mostly the only unit: `.idle` follows and refreshes.
+                scheduleTrailingRefresh()
+            } else {
+                await refreshSessions(force: false)
+            }
+            if isProjectionActive, let appStore, appStore.launchProgress.phase == .indexing {
                 appStore.launchProgress.processedUnits += 1
             }
         case .idle:
-            refreshSessions(force: true)
-            guard let appStore else { return }
+            await refreshSessions(force: true)
+            guard isProjectionActive, let appStore else { return }
             appStore.loadingProgress = ""
             appStore.hasCompletedInitialIndex = true
             if appStore.launchProgress.phase != .done {
@@ -569,6 +651,13 @@ final class SQLiteFirstStartup: @unchecked Sendable {
         case .unitFailed:
             break   // handled (and logged) before the projection guard
         }
+    }
+
+    /// A longer job stays one until it is done, whatever joins it.
+    @MainActor
+    private func isRoutine(pendingUnits: Int, after current: LaunchProgress) -> Bool {
+        let isLongJobRunning = current.phase == .indexing && !current.isRoutineUpdate
+        return didFinishIndexing && !isLongJobRunning && pendingUnits <= Self.routineUnitLimit
     }
 
     @MainActor
@@ -598,52 +687,70 @@ final class SQLiteFirstStartup: @unchecked Sendable {
         )
     }
 
+    /// What the store shows of the index, apart from the selected session.
+    struct Projection: Sendable {
+        let sessions: [Session]
+        /// Sidebar cell metrics (5.3): the shells' `requests` are empty.
+        let aggregates: [String: StoreSessionListAggregate]
+        let today: TodayUsageSnapshot?
+        let issues: StoreSeverityCounts?
+        /// Nil also when the issue counts are the ones already shown.
+        let diagnostics: ParseDiagnostics.Snapshot?
+
+        init?(store: ProviderStore, provider: ProviderKind, shownIssues: StoreSeverityCounts?) {
+            guard let sessions = try? SessionShellProjection.sessions(store: store, provider: provider) else {
+                return nil
+            }
+            self.sessions = sessions
+            aggregates = (try? store.sessionListAggregates()) ?? [:]
+            today = TodayUsageProjection.snapshot(store: store)
+            issues = try? store.severityCounts()
+            // 5.3c: 3 reads + a 20-row map, only when the counts moved.
+            diagnostics = issues == nil || issues == shownIssues ? nil : DiagnosticsProjection.snapshot(store: store)
+        }
+    }
+
+    /// Reads in the background. All sessions together take some tenths of a
+    /// second, seconds at launch, and this runs after each import while a
+    /// session is at work.
     @MainActor
-    private func refreshSessions(force: Bool) {
+    private func refreshSessions(force: Bool) async {
         guard isProjectionActive else { return }
         if !force {
-            let now = Date()
-            guard now.timeIntervalSince(lastRefresh) >= refreshThrottle else {
+            guard Date().timeIntervalSince(lastRefresh) >= refreshThrottle else {
                 scheduleTrailingRefresh()
                 return
             }
         }
-        refreshScheduled = false
-        lastRefresh = Date()
-        guard let appStore,
-              let sessions = try? SessionShellProjection.sessions(
-                  store: coordinator.store, provider: provider
-              ) else { return }
-        appStore.sessions = sessions
-        // Sidebar cell metrics ride the same cadence (5.3) — without
-        // them the cells would render zero cost/requests from the empty
-        // shell `requests` arrays.
-        appStore.sessionListAggregates =
-            (try? coordinator.store.sessionListAggregates()) ?? [:]
-        refreshDiagnostics(appStore: appStore)
-        // Menu-bar today usage rides the same refresh cadence (3.3);
-        // so does the conversation outline's re-snapshot signal (4.1).
-        refreshTodayUsage()
-        appStore.sqliteConversationGeneration &+= 1
+        let refresh = beginRefresh()
+        let projection = await Task.detached(priority: .userInitiated) {
+            [store = coordinator.store, provider, shownIssues] in
+            Projection(store: store, provider: provider, shownIssues: shownIssues)
+        }.value
+        show(projection, of: refresh)
     }
 
-    /// 5.3c: project the index's persisted warning/error diagnostics
-    /// into the `ParseDiagnostics` surface (status-bar badge, dropdown
-    /// counts, Diagnostics window) — nothing else produces it under
-    /// SQLite-first.
     @MainActor
-    private func refreshDiagnostics(appStore: AppStateStore) {
-        guard let severity = try? coordinator.store.severityCounts() else { return }
-        let fingerprint = (warning: severity.warning, error: severity.error)
-        if let last = lastDiagnosticsFingerprint,
-           last == fingerprint {
-            return
+    func beginRefresh() -> Int {
+        refreshScheduled = false
+        lastRefresh = Date()
+        startedRefreshes += 1
+        return startedRefreshes
+    }
+
+    @MainActor
+    func show(_ projection: Projection?, of refresh: Int) {
+        guard isProjectionActive, refresh > shownRefresh, let projection, let appStore else { return }
+        shownRefresh = refresh
+        lastShown = projection
+        appStore.sessions = projection.sessions
+        appStore.sessionListAggregates = projection.aggregates
+        if let diagnostics = projection.diagnostics {
+            shownIssues = projection.issues
+            appStore.diagnostics.restore(diagnostics)
         }
-        guard let snapshot = DiagnosticsProjection.snapshot(store: coordinator.store) else {
-            return
-        }
-        lastDiagnosticsFingerprint = fingerprint
-        appStore.diagnostics.restore(snapshot)
+        showTodayUsage(projection.today)
+        appStore.sqliteConversationGeneration &+= 1
     }
 
     /// Delay before re-checking an incomplete today snapshot. Long
@@ -654,8 +761,12 @@ final class SQLiteFirstStartup: @unchecked Sendable {
     @MainActor
     private func refreshTodayUsage() {
         guard isProjectionActive else { return }
+        showTodayUsage(TodayUsageProjection.snapshot(store: coordinator.store))
+    }
+
+    @MainActor
+    private func showTodayUsage(_ projected: TodayUsageSnapshot?) {
         let startOfToday = Calendar.current.startOfDay(for: Date())
-        let projected = TodayUsageProjection.snapshot(store: coordinator.store)
         // Steady-state hysteresis: hold the number once today converged so
         // active Claude Code appends don't flicker the "…" placeholder.
         let snapshot = todayUsageLatch.resolve(projected, startOfToday: startOfToday)
@@ -700,7 +811,7 @@ final class SQLiteFirstStartup: @unchecked Sendable {
         Task { @MainActor [weak self] in
             try? await Task.sleep(nanoseconds: UInt64(delay * 1_000_000_000))
             guard let self, self.refreshScheduled else { return }
-            self.refreshSessions(force: true)
+            await self.refreshSessions(force: true)
         }
     }
 }

@@ -64,11 +64,11 @@ struct VerifyCommand: ParsableCommand {
 
         let verification: GroundTruthVerifier.SQLiteVerification
         do {
-            verification = try verifier.verify(
-                report: scan.report,
-                againstSQLite: engine.store
+            let compared = try verifier.verify(report: scan.report, againstSQLite: engine.store)
+            verification = compared.treatingAsPending(
+                try verifier.sessionsChanged(since: scan, source: source, indexedIn: engine.store),
+                provider: source.kind
             )
-            try verifier.validateSourceUnchanged(scan: scan, source: source)
         } catch let error as VerificationSourceError {
             try emit(sourceFailureReport(
                 error,
@@ -268,6 +268,7 @@ struct CLIVerifyReport {
         case .missingPickedRequestId: return "missingRequestId"
         case .sessionMissingInView: return "missingInView"
         case .sessionMissingInTruth: return "missingInTruth"
+        case .sourceCompressed: return "sourceCompressed"
         case .missingUsageEvent: return "missingUsage"
         case .unknownPricing: return "unknownPricing"
         case .sourceRejected: return "sourceRejected"
@@ -328,10 +329,10 @@ struct CLIVerifyReport {
         }
 
         if !warningOnlyRows.isEmpty {
-            CLIOutput.note("\(warningOnlyRows.count) session(s) with warnings only (unknown pricing / zero-usage) — not counted as drift; open Verify Costs for detail.")
+            CLIOutput.note("\(warningOnlyRows.count) session(s) with warnings only (unknown pricing / zero-usage / compressed logs) — not counted as drift; open Verify Costs for detail.")
         }
         if pendingCount > 0 {
-            CLIOutput.note("\(pendingCount) session(s) still importing — rerun after indexing settles.")
+            CLIOutput.note("\(pendingCount) session(s) still importing or being written to — rerun after they settle.")
         }
         if issueCount > 0 {
             CLIOutput.note("\(issueCount) data issue(s) (unknown pricing / rejected lines) — open Verify Costs for detail.")

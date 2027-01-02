@@ -36,6 +36,7 @@ enum GroundTruthVerifier {
             case missingPickedRequestId(requestId: String)
             case sessionMissingInView(sessionId: String)
             case sessionMissingInTruth(sessionId: String)
+            case sourceCompressed
             case missingUsageEvent(lineNumber: Int)
             case unknownPricing(model: String)
             case sourceRejected(reason: String)
@@ -65,7 +66,8 @@ enum GroundTruthVerifier {
                  .sourceRejected,
                  .parserRejectedLine:
                 return .error
-            case .missingUsageEvent,
+            case .sourceCompressed,
+                 .missingUsageEvent,
                  .unknownPricing:
                 return .warning
             }
@@ -97,6 +99,8 @@ enum GroundTruthVerifier {
                 return "session=\(sid) absent from view"
             case .sessionMissingInTruth(let sid):
                 return "session=\(sid) present in index but absent from source truth"
+            case .sourceCompressed:
+                return "session=\(sessionId) can no longer be checked, Codex has compressed its log"
             case .missingUsageEvent(let lineNumber):
                 return "session=\(sessionId) token_count line \(lineNumber) has no usable token usage"
             case .unknownPricing(let model):
@@ -134,6 +138,24 @@ enum GroundTruthVerifier {
         /// with the verdict lets Verify Costs build rows without querying a
         /// potentially different active store after a source switch.
         let sessionUsageAggregatesById: [String: StoreSessionUsageAggregate]
+
+        /// An imported session keeps its rows while its file grows, so what
+        /// tells that it is behind is the importer or a look at its files.
+        func treatingAsPending(_ rawSessionIds: Set<String>, provider: ProviderKind) -> SQLiteVerification {
+            let behind = Set(rawSessionIds.map { ProviderScopedID(provider: provider, rawSessionId: $0).value })
+                .intersection(indexedSessionIds.union(divergences.map {
+                    ProviderScopedID.normalize($0.sessionId, defaultProvider: provider)
+                }))
+            guard !behind.isEmpty else { return self }
+            return SQLiteVerification(
+                divergences: divergences.filter {
+                    !behind.contains(ProviderScopedID.normalize($0.sessionId, defaultProvider: provider))
+                },
+                pendingSessionIds: pendingSessionIds.union(behind),
+                indexedSessionIds: indexedSessionIds,
+                sessionUsageAggregatesById: sessionUsageAggregatesById
+            )
+        }
     }
 
     /// SQLite-first verification (plan 4.5): session presence,
@@ -289,6 +311,20 @@ enum GroundTruthVerifier {
                 sessionId: sessionId,
                 kind: .sessionMissingInTruth(sessionId: sessionId)
             ))
+        }
+
+        // What the index still holds of a compressed rollout has no truth left
+        // to be compared with. That is not drift.
+        if report.provider == .codex {
+            let compressed = Set(try store.compressedRolloutSessionIds().map {
+                ProviderScopedID(provider: .codex, rawSessionId: $0).value
+            })
+            let isCompressed = { (divergence: Divergence) in
+                compressed.contains(ProviderScopedID.normalize(divergence.sessionId, defaultProvider: .codex))
+            }
+            let unchecked = Set(out.filter(isCompressed).map(\.sessionId)).sorted()
+            out.removeAll(where: isCompressed)
+            out += unchecked.map { Divergence(sessionId: $0, kind: .sourceCompressed) }
         }
 
         return SQLiteVerification(

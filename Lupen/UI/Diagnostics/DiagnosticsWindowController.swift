@@ -8,13 +8,16 @@ import SwiftUI
 @MainActor
 final class DiagnosticsWindowController: NSWindowController, NSWindowDelegate {
 
+    static let defaultFrameAutosaveName = "ParseDiagnosticsWindow"
+
     private let diagnostics: ParseDiagnostics
 
-    init(diagnostics: ParseDiagnostics) {
+    init(diagnostics: ParseDiagnostics, frameAutosaveName: String? = defaultFrameAutosaveName) {
         self.diagnostics = diagnostics
 
+        let size = NSSize(width: 620, height: 460)
         let window = NSWindow(
-            contentRect: NSRect(x: 0, y: 0, width: 620, height: 460),
+            contentRect: NSRect(origin: .zero, size: size),
             styleMask: [.titled, .closable, .miniaturizable, .resizable],
             backing: .buffered,
             defer: false
@@ -22,8 +25,6 @@ final class DiagnosticsWindowController: NSWindowController, NSWindowDelegate {
         window.title = "Parse Diagnostics"
         window.titlebarAppearsTransparent = false
         window.isReleasedWhenClosed = false
-        window.center()
-        window.setFrameAutosaveName("ParseDiagnosticsWindow")
 
         super.init(window: window)
         window.delegate = self
@@ -33,6 +34,10 @@ final class DiagnosticsWindowController: NSWindowController, NSWindowDelegate {
         }
         let hosting = NSHostingController(rootView: root)
         window.contentViewController = hosting
+        if !window.restoreFrame(autosaveName: frameAutosaveName) {
+            window.setContentSize(size)
+            window.center()
+        }
     }
 
     @available(*, unavailable)

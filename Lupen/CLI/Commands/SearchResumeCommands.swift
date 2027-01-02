@@ -88,7 +88,7 @@ struct CLISearchReport {
         )
         CLIOutput.line(table.render(color: color))
         CLIOutput.line()
-        CLIOutput.line("\(rows.count) session(s) matched. Resume one with: lupen resume <id>  (full ids in --json)")
+        CLIOutput.line("\(rows.count) session(s) matched. Resume one with: lupen resume <session>  (full ids in --json)")
     }
 
     var jsonArray: [[String: Any]] {
@@ -109,11 +109,11 @@ struct ResumeCommand: ParsableCommand {
     static let configuration = CommandConfiguration(
         commandName: "resume",
         abstract: "Print the command to resume a session in its CLI.",
-        discussion: "Pass a full session id (from `lupen search` / `top --json`). --run executes it instead of printing."
+        discussion: "Pass a session id as `lupen search`, `lupen top` or the CLI itself prints it. --run executes it instead of printing."
     )
 
     @OptionGroup var options: CLIGlobalOptions
-    @Argument(help: "Session id to resume.")
+    @Argument(help: "Session id to resume, whole or its beginning.")
     var sessionId: String
     @Flag(name: .customLong("run"), help: "Execute the resume command instead of printing it.")
     var runNow = false
@@ -121,13 +121,23 @@ struct ResumeCommand: ParsableCommand {
     func run() throws {
         // Resume reads the existing index (no refresh needed to look up a known id).
         let engine = try CLIEngine.open(source: options.resolvedSource, refresh: false)
-        guard let row = try engine.store.session(id: sessionId) else {
+        let matches = try engine.store.sessions(matchingId: sessionId, limit: 6)
+        guard let row = matches.first else {
             throw ValidationError(
-                "No session '\(sessionId)' for \(options.provider.cliLabel). Use the full id from `lupen search` or `lupen top --json`."
+                "No session '\(sessionId)' for \(options.provider.cliLabel). Use an id from `lupen search` or `lupen top`."
+            )
+        }
+        guard matches.count == 1 else {
+            let ids = matches.prefix(5).map(\.rawId) + (matches.count > 5 ? ["…"] : [])
+            throw ValidationError(
+                "More than one session begins with '\(sessionId)':\n" + ids.joined(separator: "\n")
             )
         }
 
-        let cwd = CLIResume.resolveCwd(provider: options.provider, projectPath: row.projectPath)
+        let cwd = CLIResume.resolveCwd(
+            provider: options.provider, projectPath: row.projectPath,
+            sessionId: row.rawId, projectsDirectory: options.resolvedSource.root
+        )
         // Claude needs the original cwd to re-find the session, so a cd-less
         // command wouldn't actually resume. Rather than print a broken
         // command, fail with the bare command so the user can cd themselves.
@@ -153,27 +163,26 @@ struct ResumeCommand: ParsableCommand {
 }
 
 enum CLIResume {
-    /// Best-effort working directory for the resume `cd` (stage-1 decode +
-    /// existence check, mirroring SessionResumer). Returns nil when it can't
-    /// be resolved — the caller decides whether that's fatal.
+    /// Working directory for the resume `cd`, found the way the app finds it.
+    /// Returns nil when it can't be resolved — the caller decides whether
+    /// that's fatal.
     static func resolveCwd(
         provider: ProviderKind,
         projectPath: String?,
-        directoryExists: (String) -> Bool = CLIResume.directoryExists
+        sessionId: String,
+        projectsDirectory: URL,
+        directoryExists: (String) -> Bool = SessionResumer.directoryExists
     ) -> String? {
         guard let encoded = projectPath, !encoded.isEmpty else { return nil }
         switch provider {
         case .codex:
             return directoryExists(encoded) ? encoded : nil
         case .claudeCode:
-            let decoded = ProjectPathDecoder.decodeFullPath(encoded)
-            return directoryExists(decoded) ? decoded : nil
+            return SessionResumer.claudeCwd(
+                encodedProject: encoded, sessionId: sessionId,
+                projectsDirectory: projectsDirectory, directoryExists: directoryExists
+            )
         }
-    }
-
-    static func directoryExists(_ path: String) -> Bool {
-        var isDirectory: ObjCBool = false
-        return FileManager.default.fileExists(atPath: path, isDirectory: &isDirectory) && isDirectory.boolValue
     }
 
     /// Run the resume command inheriting the terminal so the resumed CLI is

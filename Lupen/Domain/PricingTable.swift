@@ -13,9 +13,9 @@ struct ModelRates: Sendable {
     let longContextOutputMultiplier: Double
     /// Whether one over-threshold request pulls every other request for
     /// this model in the same session into long-context pricing.
-    /// Anthropic prices Haiku 5.5 strictly per request — "earlier
-    /// requests keep the prices they were billed at" — while the OpenAI
-    /// entries have been applied session-wide since the gpt-5.5 rollout.
+    /// Only GPT-5.4 and 5.5 are priced that way ("for the full session").
+    /// OpenAI's later models charge it "for the full request", and so does
+    /// Anthropic: "earlier requests keep the prices they were billed at".
     let longContextAppliesSessionWide: Bool
 
     init(
@@ -29,7 +29,7 @@ struct ModelRates: Sendable {
         longContextInputThreshold: Int? = nil,
         longContextInputMultiplier: Double = 1,
         longContextOutputMultiplier: Double = 1,
-        longContextAppliesSessionWide: Bool = true
+        longContextAppliesSessionWide: Bool = false
     ) {
         self.inputPerMTok = inputPerMTok
         self.outputPerMTok = outputPerMTok
@@ -141,7 +141,13 @@ enum PricingTable {
     /// Monotonic pricing-table revision, stamped onto finalized request
     /// rows (`requests.pricing_version`) so a rates change triggers a
     /// background cost recompute instead of silent staleness (plan G7).
-    /// Bump on ANY change to `table` or the fallback behavior.
+    /// Bump on any change to `table` or the fallback behavior that changes
+    /// what a stored row costs. A bump re-imports every session priced at
+    /// the old version, so two kinds of entry go in without one: rates that
+    /// match what the fallback already charged (Opus 5.6, Sonnet 5.6), and a
+    /// model that had no cost at all (GPT-6.3 Astra), whose sessions
+    /// `sessionIdsWithStaleCosts` finds on its own. When only the Codex
+    /// rows changed, `codexVersion` keeps the Claude sessions out of it.
     /// v2: claude-fable-5 + claude-opus-4-8 entries; fable tier fallback
     ///     (fable requests had been $0/unavailable — no tier prefix matched).
     /// v3: gpt-5.6 family (sol/terra/luna), flat rate with no long-context
@@ -168,6 +174,24 @@ enum PricingTable {
     ///     entries said did not exist.
     static let version = 6
 
+    /// The next global revision must exceed both scoped revisions below.
+    /// v7: the over-272K rate counts per request, as OpenAI publishes it for
+    ///     GPT-5.6 and GPT-6. One long request had been putting every other
+    ///     request of its model in the session on the long rate as well.
+    ///     Reasoning had been counted twice, as reasoning and inside the
+    ///     output, in the cost and in every token total.
+    private static let codexVersion = 7
+
+    /// Older sidechain rows could retain an intermediate usage snapshot.
+    /// Re-read only sessions with affected rows on the next refresh.
+    private static let sidechainVersion = 7
+
+    static func version(for model: String?, isSidechain: Bool = false) -> Int {
+        if isSidechain { return max(version, sidechainVersion) }
+        guard let model, !model.hasPrefix("claude-"), !isSyntheticModel(model) else { return version }
+        return max(version, codexVersion)
+    }
+
     // Logging routed through `LoggerService.shared.logFromAnyThread`
     // so the in-app Diagnostics window picks it up alongside the
     // Console.app subsystem/category match.
@@ -176,9 +200,9 @@ enum PricingTable {
         // Cache rates follow Anthropic's standard multipliers on input:
         // write 5m = 1.25x, write 1h = 2x, read = 0.1x. The read
         // multiplier now has three classes, not one rule plus an
-        // exception (pricing page, verified 2026-11-19):
+        // exception (pricing page, verified 2026-12-25):
         //   0.1x   — everything else, Haiku 5.5 included
-        //   0.05x  — Opus 5.5, Sonnet 5.5
+        //   0.05x  — Opus 5.5 / 5.6, Sonnet 5.5 / 5.6
         //   0.025x — Fable 5.1 / 5.2, Mythos 5.1 / 5.2
         // Every entry spells its own read rate out, so the classes need no
         // mechanism — but an entry that inherits a tier fallback from the
@@ -220,10 +244,16 @@ enum PricingTable {
         // Fast mode is a flat 2x multiplier on the standard rate — NOT the
         // 6x the retired Opus 4.6 preview charged — and cache multipliers
         // still apply on top of the standard input rate, so only
-        // input/output change. Offered on Opus 5.5, Opus 5 (research
-        // preview), Opus 4.8, Fable 5.2 and Mythos 5.2.
+        // input/output change. Offered on Opus 5.6 (Google Cloud only),
+        // Opus 5.5, Opus 5 (research preview), Fable 5.2 and Mythos 5.2;
+        // Opus 4.8 keeps its rates for rows from when it was offered there.
         // (platform.claude.com/docs/en/build-with-claude/fast-mode#pricing,
-        //  verified 2026-11-19.)
+        //  verified 2026-12-25.)
+        "claude-opus-5-6": ModelRates(
+            inputPerMTok: 4.00, outputPerMTok: 20.00,
+            cacheWrite5mPerMTok: 5.00, cacheWrite1hPerMTok: 8.00, cacheReadPerMTok: 0.20,
+            fastInputPerMTok: 8.00, fastOutputPerMTok: 40.00
+        ),
         "claude-opus-5-5": ModelRates(
             inputPerMTok: 4.00, outputPerMTok: 20.00,
             cacheWrite5mPerMTok: 5.00, cacheWrite1hPerMTok: 8.00, cacheReadPerMTok: 0.20,
@@ -280,6 +310,11 @@ enum PricingTable {
             cacheWrite5mPerMTok: 18.75, cacheWrite1hPerMTok: 30.00, cacheReadPerMTok: 1.50,
             fastInputPerMTok: nil, fastOutputPerMTok: nil
         ),
+        "claude-sonnet-5-6": ModelRates(
+            inputPerMTok: 2.00, outputPerMTok: 10.00,
+            cacheWrite5mPerMTok: 2.50, cacheWrite1hPerMTok: 4.00, cacheReadPerMTok: 0.10,
+            fastInputPerMTok: nil, fastOutputPerMTok: nil
+        ),
         // Sonnet 5.5 keeps Sonnet 5's base and cache-write rates and halves
         // the cache read — the one component the tier fallback could not
         // get right by accident, and the one that dominates Claude Code.
@@ -328,16 +363,14 @@ enum PricingTable {
         // prompt length "counts all of its input tokens, including cache
         // reads and cache writes" (what `promptInputTokenCount` sums), and
         // "each request is priced on its own ... earlier requests keep the
-        // prices they were billed at" — hence per-request, not session-wide,
-        // unlike the OpenAI long-context entries.
+        // prices they were billed at" — hence per-request, not session-wide.
         "claude-haiku-5-5": ModelRates(
             inputPerMTok: 0.10, outputPerMTok: 0.50,
             cacheWrite5mPerMTok: 0.125, cacheWrite1hPerMTok: 0.20, cacheReadPerMTok: 0.01,
             fastInputPerMTok: nil, fastOutputPerMTok: nil,
             longContextInputThreshold: 100_000,
             longContextInputMultiplier: 5,
-            longContextOutputMultiplier: 5,
-            longContextAppliesSessionWide: false
+            longContextOutputMultiplier: 5
         ),
         "claude-haiku-4-5": ModelRates(
             inputPerMTok: 1.00, outputPerMTok: 5.00,
@@ -413,6 +446,31 @@ enum PricingTable {
         // instead of approximately-right. Pre-registering is the only
         // mitigation available, and it paid off for Astra in v5.
         // developers.openai.com/api/docs/pricing
+        // (6.3 Astra verified 2026-12-25.)
+        "gpt-6.3-astra": openAIRates(
+            input: 8.00,
+            cachedInput: 0.40,
+            output: 40.00,
+            longContextInputThreshold: 272_000,
+            longContextInputMultiplier: 2,
+            longContextOutputMultiplier: 1.5
+        ),
+        "gpt-6.3-astra-law": openAIRates(
+            input: 8.00,
+            cachedInput: 0.40,
+            output: 40.00,
+            longContextInputThreshold: 272_000,
+            longContextInputMultiplier: 2,
+            longContextOutputMultiplier: 1.5
+        ),
+        "gpt-6.3-astra-healthcare": openAIRates(
+            input: 8.00,
+            cachedInput: 0.40,
+            output: 40.00,
+            longContextInputThreshold: 272_000,
+            longContextInputMultiplier: 2,
+            longContextOutputMultiplier: 1.5
+        ),
         "gpt-6.2-astra": openAIRates(
             input: 8.00,
             cachedInput: 0.40,
@@ -522,11 +580,11 @@ enum PricingTable {
         // 2026-08-05 changelog already describes long-context 5.6
         // requests. Terra and luna appear in no local row at all.
         //
-        // Sol's price is promotional "until November 30, 2026" on the
-        // pricing page and "at least through November 21" in the
-        // changelog, with no successor rate published — the same
-        // limitation, pointed forward. Re-check in early December.
-        // (Verified 2026-11-19.)
+        // Sol's $4/$20 was a promotion "until November 30, 2026", and the
+        // pricing page is back at $5/$0.50/$30 (checked 2026-12-25). The
+        // same limitation, pointed forward: the promotional rate stays
+        // because every local row but those 19 falls inside the promotion,
+        // the last one on 2026-11-07.
         "gpt-5.6-sol": openAIRates(
             input: 4.00,
             cachedInput: 0.40,
@@ -558,7 +616,8 @@ enum PricingTable {
             output: 30.00,
             longContextInputThreshold: 272_000,
             longContextInputMultiplier: 2,
-            longContextOutputMultiplier: 1.5
+            longContextOutputMultiplier: 1.5,
+            longContextAppliesSessionWide: true
         ),
         "gpt-5.5-pro": openAIRates(
             input: 30.00,
@@ -566,7 +625,8 @@ enum PricingTable {
             output: 180.00,
             longContextInputThreshold: 272_000,
             longContextInputMultiplier: 2,
-            longContextOutputMultiplier: 1.5
+            longContextOutputMultiplier: 1.5,
+            longContextAppliesSessionWide: true
         ),
         "gpt-5.4": openAIRates(
             input: 2.50,
@@ -574,7 +634,8 @@ enum PricingTable {
             output: 15.00,
             longContextInputThreshold: 272_000,
             longContextInputMultiplier: 2,
-            longContextOutputMultiplier: 1.5
+            longContextOutputMultiplier: 1.5,
+            longContextAppliesSessionWide: true
         ),
         "gpt-5.4-mini": openAIRates(input: 0.75, cachedInput: 0.075, output: 4.50),
         "gpt-5.4-nano": openAIRates(input: 0.20, cachedInput: 0.02, output: 1.25),
@@ -584,7 +645,8 @@ enum PricingTable {
             output: 180.00,
             longContextInputThreshold: 272_000,
             longContextInputMultiplier: 2,
-            longContextOutputMultiplier: 1.5
+            longContextOutputMultiplier: 1.5,
+            longContextAppliesSessionWide: true
         ),
     ]
 
@@ -611,8 +673,8 @@ enum PricingTable {
     private static let newestByTier: [String: String] = [
         "claude-fable-": "claude-fable-5-2",
         "claude-mythos-": "claude-mythos-5-2",
-        "claude-opus-": "claude-opus-5-5",
-        "claude-sonnet-": "claude-sonnet-5-5",
+        "claude-opus-": "claude-opus-5-6",
+        "claude-sonnet-": "claude-sonnet-5-6",
         "claude-haiku-": "claude-haiku-4-5"
     ]
 
@@ -624,7 +686,8 @@ enum PricingTable {
         output: Double,
         longContextInputThreshold: Int? = nil,
         longContextInputMultiplier: Double = 1,
-        longContextOutputMultiplier: Double = 1
+        longContextOutputMultiplier: Double = 1,
+        longContextAppliesSessionWide: Bool = false
     ) -> ModelRates {
         ModelRates(
             inputPerMTok: input,
@@ -636,7 +699,8 @@ enum PricingTable {
             fastOutputPerMTok: nil,
             longContextInputThreshold: longContextInputThreshold,
             longContextInputMultiplier: longContextInputMultiplier,
-            longContextOutputMultiplier: longContextOutputMultiplier
+            longContextOutputMultiplier: longContextOutputMultiplier,
+            longContextAppliesSessionWide: longContextAppliesSessionWide
         )
     }
 
@@ -664,6 +728,12 @@ enum PricingTable {
         guard let fallback = fallbackRates(for: model) else { return nil }
         logFallbackIfNew(from: model, to: fallback.modelName)
         return fallback.rates
+    }
+
+    /// Whether a request of this model at this speed gets a cost at all.
+    static func canPrice(model: String, speed: String?) -> Bool {
+        guard !isSyntheticModel(model), let rates = rates(for: model) else { return false }
+        return speed != "fast" || (rates.fastInputPerMTok != nil && rates.fastOutputPerMTok != nil)
     }
 
     static func isSyntheticModel(_ model: String) -> Bool {

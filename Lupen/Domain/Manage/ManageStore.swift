@@ -21,6 +21,8 @@ import Observation
 final class ManageStore {
 
     private(set) var rows: [ManageRowModel] = []
+    /// Rows made during indexing are blocked until they are made again.
+    private(set) var rowsAreFromIndexing = false
     var searchText: String = ""
     var sortKey: ManageRowSort = .size
     var sortAscending: Bool = false
@@ -144,6 +146,10 @@ final class ManageStore {
         )
     }
 
+    var rebuildLossNote: String {
+        RebuildLoss.note(for: storeProvider(source).map { [$0] } ?? [])
+    }
+
     /// Rebuild the index (original logs untouched) — reuses the existing rebuild path.
     func rebuildCacheIndex() {
         rebuildIndex(source)
@@ -209,6 +215,11 @@ final class ManageStore {
     // MARK: - Load
 
     func load() {
+        // An earlier load must not bring its rows after this one, whether or
+        // not there is anything to read now.
+        scanFlag?.cancel()
+        scanGeneration += 1
+        rowsAreFromIndexing = false
         guard let store = storeProvider(source), let context = contextProvider(source) else {
             rows = []
             diskItems = []
@@ -220,14 +231,11 @@ final class ManageStore {
         let classifier = StorageClassifier(scope: context.classifierScope)
         let prov = provider
 
-        // Cancel any in-flight scan and start a new generation. Both the
-        // index read (synchronous DB queries over many sessions) and FS
-        // measurement run in the background to keep the main thread
+        // Both the index read (synchronous DB queries over many sessions) and
+        // FS measurement run in the background to keep the main thread
         // responsive (plan §3 — zero main-thread blocking).
-        scanFlag?.cancel()
         let flag = ScanCancellationFlag()
         scanFlag = flag
-        scanGeneration += 1
         let generation = scanGeneration
         isScanning = true
         onChange?()
@@ -240,10 +248,10 @@ final class ManageStore {
                 Self.loadIndexed(from: store)
             }.value
             guard generation == self.scanGeneration else { return }
-            self.rows = ManageReconciler.reconcile(
-                provider: prov, indexed: indexed, diskFiles: [],
-                classifier: classifier, isIndexing: self.isIndexingProvider(), scanned: false
-            )
+            let approximate = await self.makeRows(provider: prov, indexed: indexed, disk: nil, classifier: classifier)
+            guard generation == self.scanGeneration else { return }
+            self.rows = approximate
+            self.rowsAreFromIndexing = self.isIndexingNow
             self.loadCacheInfo()
             self.onChange?()
 
@@ -255,14 +263,33 @@ final class ManageStore {
                 home: context.providerHome, isCancelled: { flag.isCancelled })
             // Discard this result if a newer load has started.
             guard generation == self.scanGeneration else { return }
-            // Indexing state may change during the scan, so re-evaluate at refine time.
-            self.rows = ManageReconciler.reconcile(
-                provider: prov, indexed: indexed, diskFiles: disk,
-                classifier: classifier, isIndexing: self.isIndexingProvider(), scanned: true
-            )
+            let measured = await self.makeRows(provider: prov, indexed: indexed, disk: disk, classifier: classifier)
+            guard generation == self.scanGeneration else { return }
+            self.rows = measured
+            self.rowsAreFromIndexing = self.isIndexingNow
             self.diskItems = items.sorted { $0.sizeBytes > $1.sizeBytes }
             self.isScanning = false
             self.onChange?()
+        }
+    }
+
+    /// Off the main thread, where thousands of sessions would stall the
+    /// window. Made again if indexing starts or ends meanwhile: rows made
+    /// during indexing are blocked, and the window loads them again at its end
+    /// only if indexing is still on when they arrive.
+    private func makeRows(
+        provider: ProviderKind, indexed: [ManageReconciler.IndexedSession],
+        disk: [ManageReconciler.DiskFile]?, classifier: StorageClassifier
+    ) async -> [ManageRowModel] {
+        while true {
+            let isIndexing = isIndexingProvider()
+            let rows = await Task.detached(priority: .userInitiated) {
+                ManageReconciler.reconcile(
+                    provider: provider, indexed: indexed, diskFiles: disk ?? [],
+                    classifier: classifier, isIndexing: isIndexing, scanned: disk != nil
+                )
+            }.value
+            if isIndexing == isIndexingProvider() { return rows }
         }
     }
 
@@ -283,15 +310,16 @@ final class ManageStore {
             // directory succeeded and the parent failed, keep the index
             // (the parent remains on disk, staying consistent — safe partial failure).
             for row in rows where row.filePaths.contains(where: { trashed.contains($0) }) {
+                indexPaths.append(contentsOf: row.filePaths)
                 if let raw = row.rawSessionId, let sources = try? store.sourceFiles(sessionRawId: raw) {
-                    indexPaths.append(contentsOf: sources.map(\.path))
-                } else {
-                    indexPaths.append(contentsOf: row.filePaths)
+                    indexPaths.append(contentsOf: sources.filter(\.isSubagent).map(\.path))
                 }
             }
             if !indexPaths.isEmpty {
                 try? store.deleteSources(paths: indexPaths)
                 _ = try? store.pruneSessionsWithoutSources()
+                // Another session may have to be read again.
+                requestRescan(source)
             }
         }
         selectedIDs = []
@@ -311,7 +339,8 @@ final class ManageStore {
     nonisolated static func loadIndexed(from store: ProviderStore) -> [ManageReconciler.IndexedSession] {
         let sessions = (try? allSessions(store)) ?? []
         let sources = (try? store.allSourceFiles()) ?? []
-        let byRaw = Dictionary(grouping: sources) { $0.sessionRawId ?? "" }
+        let rawIds = Set(sessions.map(\.rawId))
+        let byRaw = Dictionary(grouping: sources) { owner(of: $0, among: rawIds) }
         return sessions.map { row in
             ManageReconciler.IndexedSession(
                 row: row,
@@ -319,6 +348,13 @@ final class ManageStore {
                 aggregate: nil   // unused by reconcile — avoids sessionListAggregates() GROUP BY cost.
             )
         }
+    }
+
+    /// The index files a resumed transcript under the session it starts with a
+    /// replay of. The Trash takes whole files, so there the name decides.
+    private nonisolated static func owner(of source: StoreSourceFile, among rawIds: Set<String>) -> String {
+        let name = URL(fileURLWithPath: source.path).deletingPathExtension().lastPathComponent
+        return !source.isSubagent && rawIds.contains(name) ? name : source.sessionRawId ?? ""
     }
 
     nonisolated static func allSessions(_ store: ProviderStore) throws -> [StoreSessionRow] {

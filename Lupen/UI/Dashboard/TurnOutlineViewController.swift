@@ -418,6 +418,7 @@ final class TurnOutlineViewController: NSViewController, NSOutlineViewDataSource
     override func viewDidLoad() {
         super.viewDidLoad()
         startObserving()
+        observeLaunchProgress()
         observeWindowClose()
     }
 
@@ -1092,7 +1093,7 @@ final class TurnOutlineViewController: NSViewController, NSOutlineViewDataSource
         // (parse completed slowly but completed), the natural empty /
         // outline branches below run and the next non-stalled state
         // implicitly clears the flag.
-        if isLaunchStalled && launchInProgress {
+        if isLaunchStalled, launchInProgress, !hasSession {
             scrollView.isHidden = true
             emptyStateView.isHidden = false
             setLaunchProgressOverlayHidden(true)
@@ -1216,24 +1217,22 @@ final class TurnOutlineViewController: NSViewController, NSOutlineViewDataSource
                 self?.startObserving()
             }
         }
-
-        // Track 2 — launchProgress: overlay visibility only. Kept on a
-        // **separate** Observation track on purpose. Phase A publishes
-        // `launchProgress` ~50 times per second via its throttled
-        // progress updates; if we pulled launchProgress into the main
-        // tracking block above, every one of those would fan out
-        // through `handleStoreUpdate → reloadTurns →
-        // assembler.turns(in:)` on the main queue while the
-        // background parse thread is still mutating the assembler's
-        // internal dictionaries. That's exactly the race that
-        // produced the `-[__NSCFNumber objectForKey:]` crash during
-        // cold-start testing. Keeping launchProgress on its own
-        // track lets the overlay update at full cadence without
-        // ever dragging the assembler into a concurrent-read
-        // position.
-        observeLaunchProgress()
     }
 
+    /// Track 2 — launchProgress: overlay visibility only. Kept on a
+    /// **separate** Observation track on purpose. Phase A publishes
+    /// `launchProgress` ~50 times per second via its throttled
+    /// progress updates; if we pulled launchProgress into the main
+    /// tracking block above, every one of those would fan out
+    /// through `handleStoreUpdate → reloadTurns →
+    /// assembler.turns(in:)` on the main queue while the
+    /// background parse thread is still mutating the assembler's
+    /// internal dictionaries. That's exactly the race that
+    /// produced the `-[__NSCFNumber objectForKey:]` crash during
+    /// cold-start testing. Keeping launchProgress on its own
+    /// track lets the overlay update at full cadence without
+    /// ever dragging the assembler into a concurrent-read
+    /// position.
     private func observeLaunchProgress() {
         withObservationTracking {
             _ = store.launchProgress
@@ -2154,7 +2153,7 @@ final class TurnOutlineViewController: NSViewController, NSOutlineViewDataSource
             // would surface implausible price/token ratios). Reporting
             // continues to use bare `aggregateTokens`.
             let agg = displayTokens(for: turn)
-            cell.textField?.stringValue = CompactNumber.compact(agg.inputTokens + agg.outputTokens)
+            cell.textField?.stringValue = CompactNumber.compact(agg.effectiveTokens)
             // Regular, not semibold (6.9): with Tokens AND Cost both
             // semibold the numeric block read as one flat slab of
             // emphasis. Cost keeps the weight — it's the column the
@@ -2225,7 +2224,7 @@ final class TurnOutlineViewController: NSViewController, NSOutlineViewDataSource
     }
 
     /// Append a `· ↪ "..."` reply-to hint to a Turn header when the prompt
-    /// is a short acknowledgment (`y`, `네`, `ok` …). Returns the input
+    /// is a short acknowledgment (`y`, `yes`, `ok` …). Returns the input
     /// unchanged when no hint applies so every caller can use the result
     /// blindly.
     ///
@@ -2419,7 +2418,7 @@ final class TurnOutlineViewController: NSViewController, NSOutlineViewDataSource
         case .tokens:
             let cell = makeOrReuseTextCell(id: NSUserInterfaceItemIdentifier("StepCell_tokens"))
             if let t = step.tokens {
-                cell.textField?.stringValue = CompactNumber.compact(t.inputTokens + t.outputTokens)
+                cell.textField?.stringValue = CompactNumber.compact(t.effectiveTokens)
                 cell.textField?.textColor = .secondaryLabelColor
             } else {
                 cell.textField?.stringValue = CostFormatter.emDash
@@ -2568,7 +2567,7 @@ final class TurnOutlineViewController: NSViewController, NSOutlineViewDataSource
             // Mirrors the Cost cell rollup — `/wiki-ingest` 6× sub-agent
             // dispatch should surface its tokens on the skill header.
             let agg = displayTokens(for: group)
-            cell.textField?.stringValue = "Σ \(CompactNumber.compact(agg.inputTokens + agg.outputTokens))"
+            cell.textField?.stringValue = "Σ \(CompactNumber.compact(agg.effectiveTokens))"
             cell.textField?.font = .monospacedDigitSystemFont(ofSize: 11, weight: .bold)
             cell.textField?.textColor = .systemCyan
             return cell
@@ -2738,7 +2737,7 @@ final class TurnOutlineViewController: NSViewController, NSOutlineViewDataSource
             // STUB under SQLite-first — reading it directly rendered
             // every sub-agent container as "Σ 0".
             let agg = displayTokens(for: turn)
-            cell.textField?.stringValue = "Σ \(CompactNumber.compact(agg.inputTokens + agg.outputTokens))"
+            cell.textField?.stringValue = "Σ \(CompactNumber.compact(agg.effectiveTokens))"
             cell.textField?.font = .monospacedDigitSystemFont(ofSize: 11, weight: .bold)
             cell.textField?.textColor = .systemCyan
             return cell
@@ -4359,22 +4358,35 @@ final class TurnOutlineViewController: NSViewController, NSOutlineViewDataSource
         scrollToCurrentMatch()
     }
 
+    /// Select one turn of the shown session, as if its row had been clicked.
+    func revealTurn(id turnId: String, sessionId: String) {
+        if currentSessionId != sessionId { showSession(sessionId: sessionId) }
+        if showsMatchesOnly { setShowsMatchesOnly(false) }
+        if selectTurnRow(id: turnId, sessionId: sessionId) {
+            view.window?.makeFirstResponder(outlineView)
+        }
+    }
+
+    private func selectTurnRow(id turnId: String, sessionId: String) -> Bool {
+        guard let node = turnNodes["\(sessionId):\(turnId)"] else { return false }
+        let row = outlineView.row(forItem: node)
+        guard row >= 0 else { return false }
+        isProgrammaticSelectionChange = true
+        outlineView.selectRowIndexes(IndexSet(integer: row), byExtendingSelection: false)
+        isProgrammaticSelectionChange = false
+        selectedIdentityKeyBySessionId[sessionId] = node.identityKey
+        outlineView.scrollRowToVisible(row)
+        notifySelection(for: node)
+        return true
+    }
+
     private func scrollToCurrentMatch() {
         guard let idx = currentMatchIndex,
               idx < matchedTurnIndices.count else { return }
         let turnIndex = matchedTurnIndices[idx]
         let displayed = visibleTurns
         guard turnIndex < displayed.count else { return }
-        let turn = displayed[turnIndex]
-        let key = "\(turn.sessionId):\(turn.id)"
-        guard let node = turnNodes[key] else { return }
-        let row = outlineView.row(forItem: node)
-        guard row >= 0 else { return }
-        isProgrammaticSelectionChange = true
-        outlineView.selectRowIndexes(IndexSet(integer: row), byExtendingSelection: false)
-        isProgrammaticSelectionChange = false
-        outlineView.scrollRowToVisible(row)
-        onTurnSelected?(turn, displayCost(for: turn), displayTokens(for: turn))
+        _ = selectTurnRow(id: displayed[turnIndex].id, sessionId: displayed[turnIndex].sessionId)
     }
 
     /// Re-render the Conversation (prompt) column for all visible

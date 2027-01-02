@@ -17,14 +17,22 @@ final class DashboardWindowController: NSWindowController, NSWindowDelegate {
     /// pane arrangement from it. Injectable so a test run neither reads nor
     /// writes the developer's real window state.
     private let defaults: UserDefaults
+    /// Frame autosave bypasses `defaults`; nil turns it off.
+    private let frameAutosaveName: String?
     private let detailWindowFrameAutosaveName: String?
+    /// nil hides the sidebar's Open now group.
+    private let openSessionBoard: OpenSessionBoard?
+    private let expandedGroupsStorage: ExpandedGroupsStorage
     private var isSetUp = false
 
     init(
         store: AppStateStore,
         settings: AppSettings,
+        openSessionBoard: OpenSessionBoard? = nil,
+        expandedGroupsStorage: ExpandedGroupsStorage = ExpandedGroupsStorage(),
         autoSelectFirstSessionOnShow: Bool = true,
         defaults: UserDefaults = .standard,
+        frameAutosaveName: String? = DashboardWindow.defaultFrameAutosaveName,
         detailWindowFrameAutosaveName: String? = DetailPaneWindowController.defaultFrameAutosaveName,
         openLogsAction: @escaping () -> Void,
         autoSelectAction: @escaping (DashboardSplitViewController) -> Void = { splitVC in
@@ -33,8 +41,11 @@ final class DashboardWindowController: NSWindowController, NSWindowDelegate {
     ) {
         self.store = store
         self.settings = settings
+        self.openSessionBoard = openSessionBoard
+        self.expandedGroupsStorage = expandedGroupsStorage
         self.autoSelectFirstSessionOnShow = autoSelectFirstSessionOnShow
         self.defaults = defaults
+        self.frameAutosaveName = frameAutosaveName
         self.detailWindowFrameAutosaveName = detailWindowFrameAutosaveName
         self.openLogsAction = openLogsAction
         self.autoSelectAction = autoSelectAction
@@ -49,16 +60,26 @@ final class DashboardWindowController: NSWindowController, NSWindowDelegate {
             let splitVC = DashboardSplitViewController(
                 store: store,
                 settings: settings,
+                openSessionBoard: openSessionBoard,
+                expandedGroupsStorage: expandedGroupsStorage,
                 automaticSessionSelectionEnabled: autoSelectFirstSessionOnShow,
                 defaults: defaults,
                 detailWindowFrameAutosaveName: detailWindowFrameAutosaveName
             )
             let window = DashboardWindow()
             window.contentViewController = splitVC
+            if !window.restoreFrame(autosaveName: frameAutosaveName) { window.center() }
             window.delegate = self
             window.onOpenLogs = { [openLogsAction] in
                 openLogsAction()
             }
+            let modeAccessory = DashboardPaneModeAccessory(mode: splitVC.paneMode) { [weak splitVC] mode in
+                splitVC?.setPaneMode(mode)
+            }
+            splitVC.onPaneModeChanged = { [weak modeAccessory] mode in
+                modeAccessory?.mode = mode
+            }
+            window.addTitlebarAccessoryViewController(modeAccessory)
             self.window = window
             updateWindowTitle()
             startObservingModeTitle()
@@ -96,6 +117,19 @@ final class DashboardWindowController: NSWindowController, NSWindowDelegate {
                 as? DashboardSplitViewController else { return }
             splitVC.detachCoordinator.restoreIfNeeded()
         }
+    }
+
+    /// Bring the dashboard forward on one session's overview. A session the
+    /// index does not have yet is selected once it arrives, unless the user
+    /// picks another one first.
+    ///
+    /// - Parameters:
+    ///   - sessionId: provider-scoped id (`claudeCode:<uuid>`).
+    ///   - sourceId: the source that has it, when the caller knows.
+    func showOverview(sessionId: String, sourceId: String? = nil) {
+        showDashboard()
+        (window?.contentViewController as? DashboardSplitViewController)?
+            .showOverview(sessionId: sessionId, sourceId: sourceId)
     }
 
     func windowWillClose(_ notification: Notification) {

@@ -383,11 +383,14 @@ struct CodexTokenUsage: Decodable, Equatable, Sendable {
         )
     }
 
+    /// OpenAI counts the cached tokens inside `input_tokens` and the
+    /// reasoning inside `output_tokens`. The breakdown keeps each apart, and
+    /// its totals and prices add them up again.
     func normalizedTokenBreakdown(contextWindow: Int? = nil) -> TokenBreakdown {
         let cached = max(0, cachedInputTokens)
         return TokenBreakdown(
             inputTokens: max(0, inputTokens - cached),
-            outputTokens: outputTokens,
+            outputTokens: max(0, outputTokens - reasoningOutputTokens),
             reasoningOutputTokens: reasoningOutputTokens,
             cacheCreationInputTokens: 0,
             cacheReadInputTokens: cached,

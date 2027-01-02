@@ -503,7 +503,7 @@ enum TurnFileAccess {
             // A file only counts as changed once a change actually landed.
             // A failed `Edit` still produces an input-side ref (the resolver
             // reads the call, not the outcome), so counting attempts would
-            // report "1개 파일 변경" for a turn that changed nothing —
+            // report "1 file changed" for a turn that changed nothing —
             // measured Edit failure rate is 2.5%.
             let changed = allRows.filter { $0.hasSucceededChange }.count
             let reads = allRows.reduce(0) { total, row in

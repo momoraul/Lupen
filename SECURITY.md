@@ -12,19 +12,43 @@ independently and report issues with the right context.
 Lupen only reads files under:
 
 - `~/.claude/projects/**/*.jsonl` — Claude Code's per-session transcript log
+- `~/.claude/sessions/*.json` — which sessions are open and whether they are
+  working or waiting, read from the first time a window lists them until Lupen
+  quits. The `.key` files beside them hold credentials and are never opened.
+- The `.git/HEAD` file of the folders those sessions run in — the branch name,
+  read only while **Settings ▸ Floating Sessions** shows branches (off by
+  default).
+- The `.git/logs/HEAD` file of the folders a session worked in — titles and
+  times of the commits made there, read when a session overview is put together.
+  Folders for which macOS would ask you first (Desktop, Documents, Downloads,
+  iCloud Drive, other volumes) are left out.
+- `$CODEX_HOME` or `~/.codex` — of what Codex keeps there, only the
+  `sessions/**/rollout-*.jsonl` transcripts, the session titles in
+  `session_index.jsonl` and, while **Settings ▸ Floating Sessions** lists Codex
+  (off by default), the names of the files in `thread-writer-locks/` and whether
+  Codex holds them.
+- `~/.claude/settings.json` — only the statusline entry, to tell whether it is
+  connected to Lupen. Lupen changes that entry when you connect or disconnect it
+  under **Settings ▸ Statusline**, and no other.
+- Folders you add yourself under **Settings ▸ Session Sources**, read like
+  `~/.claude/projects/` or `~/.codex`.
 
-That directory is opened **read-only**. New entries are picked up via
-`DispatchSource.makeFileSystemObjectSource(.extend)` — the same kernel
-primitive `tail -f` uses — so there is no polling, no full re-read on
-every tick, and no fan-out to other paths.
+Lupen runs no git command and opens no other file in those folders, except the
+`.git` file through which a worktree names its repository.
+
+Transcripts are opened **read-only**. macOS reports changes to them through
+file system events. Those can come late, so Lupen also looks every few seconds
+at the size and date of the transcripts that changed last, and of no other file.
 
 Lupen does not read:
 
-- Other Claude Code state (`~/.claude/settings.json`, agents, skills,
-  commands, conversations outside `projects/`)
-- macOS Keychain, browser cookies, or any other app's data
-- Any path outside `~/.claude/projects/` and Lupen's own support folder
-  (see §2)
+- Other Claude Code state (agents, your skills, commands, conversations outside
+  `projects/`)
+- Browser cookies, any other app's data, or anything in the macOS Keychain
+  except the one key Lupen makes for replies (see §2)
+- Codex's credentials and settings (`auth.json`, `config.toml`)
+- Any path other than those above, Lupen's own support folder and its reply
+  plugin (see §2)
 
 ## 2. What Lupen writes
 
@@ -34,12 +58,15 @@ Lupen writes only to its own data and preference locations:
   that lets Lupen launch incrementally instead of re-parsing every JSONL
   on every start). Format is internal and version-tagged; mismatched
   versions trigger a full re-parse instead of crashing.
-- `~/Library/Logs/Lupen/` — diagnostic logs written via `LoggerService`.
+- `~/Library/Application Support/Lupen/Logs/` — diagnostic logs written via
+  `LoggerService`.
   Includes parse-rejection counts and timing summaries, **never** raw
   prompt or response content.
 - `~/Library/Preferences/com.momoraul.lupen.plist` — the standard macOS
   preferences file. Boolean toggles, picker selections, window
   positions.
+- `~/.claude/lupen/*.json` — Lupen's own settings: the titles you gave
+  sessions, the ones you hid, and which groups and cards are open.
 - `~/.claude/lupen/ratelimit-samples.jsonl` — append-only log of the
   rate-limit signals Claude Code's `statusline-tap` writes to Lupen.
   This file is created and rotated by Lupen itself; it never leaves
@@ -47,6 +74,45 @@ Lupen writes only to its own data and preference locations:
 
 Lupen does not write back into `~/.claude/projects/`. The transcript
 log stays read-only from Lupen's side.
+
+### Replying to a session (off by default)
+
+**Settings ▸ Floating Sessions ▸ Install Reply Plugin** adds one folder,
+`~/.claude/skills/lupen-bridge/`, and **Remove** deletes it again. Nothing is
+written there before you press the button, and `settings.json` is not touched.
+At launch Lupen upgrades older, unmodified installations using the existing
+public key. The private key stays in the Keychain. Removing the plugin stops
+automatic updates. Open sessions normally reload the plugin automatically.
+
+The folder is a Claude Code plugin that every session you open loads. Twice a
+second it looks for a message in `~/Library/Application Support/Lupen/replies/`
+(readable by you alone) and enters it as your next prompt. The files are deleted
+as soon as they are read.
+
+The plugin sends absolute paths as text prefixed with `Path: `. It does not
+attach file contents. A leading `!` is blocked. For a slash command, the plugin
+checks the session's command list and runs only an exact match from a user
+skill or plugin. Built-in commands such as `/clear` and MCP commands stay in
+the terminal. A skill can take actions under the session's permissions, just
+as it can when invoked from the terminal.
+
+Claude Code treats such a prompt as your own words, so a "yes" sent this way can
+approve an action. A program that could write messages could approve things in
+your name, a Claude session included. Each message is therefore signed with a
+P-256 key made at installation:
+
+- The private key is a login-Keychain item that macOS opens only for the app
+  that made it. The plugin folder holds the public key, and the plugin has
+  `/usr/bin/openssl` verify every message before it is used.
+- A message counts for one session in one terminal, once, for 15 seconds. If the
+  session does not take it within 5 seconds, Lupen withdraws it. Lupen sends
+  nothing on its own and never retries.
+
+This does not protect against a program that edits the plugin folder itself, or
+one that can type into your terminal. Either could act in your name without
+Lupen. The published releases run with Apple's Hardened Runtime, which keeps
+other programs from loading code into Lupen and reaching its key that way. A
+build you make from source does not.
 
 ## 3. Network behaviour: zero
 

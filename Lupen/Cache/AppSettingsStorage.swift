@@ -65,6 +65,8 @@ struct AppSettingsData: Codable, Equatable, Sendable {
     /// in its OWN field (not `providerConfigurations`) to avoid the legacy
     /// `ensureBuiltIn` root-clobber on persist.
     var sessionSources: [SessionSource]
+    var floatingSessions: FloatingSessionsPrefs
+    var sessionTitles: [SessionTitle]
 
     /// Default on first launch / corrupt file fallback.
     ///
@@ -99,7 +101,9 @@ struct AppSettingsData: Codable, Equatable, Sendable {
             showParseWarningBadge: defaultBadgesOn,
             showParseErrorBadge: defaultBadgesOn,
             statuslinePrefs: .default,
-            sessionSources: []
+            sessionSources: [],
+            floatingSessions: FloatingSessionsPrefs(),
+            sessionTitles: []
         )
     }()
 
@@ -119,7 +123,9 @@ struct AppSettingsData: Codable, Equatable, Sendable {
         showParseWarningBadge: Bool,
         showParseErrorBadge: Bool,
         statuslinePrefs: StatuslinePrefsData = .default,
-        sessionSources: [SessionSource] = []
+        sessionSources: [SessionSource] = [],
+        floatingSessions: FloatingSessionsPrefs = FloatingSessionsPrefs(),
+        sessionTitles: [SessionTitle] = []
     ) {
         self.sessionListLayout = sessionListLayout
         self.appearanceMode = appearanceMode
@@ -148,6 +154,8 @@ struct AppSettingsData: Codable, Equatable, Sendable {
         self.showParseErrorBadge = showParseErrorBadge
         self.statuslinePrefs = statuslinePrefs
         self.sessionSources = sessionSources
+        self.floatingSessions = floatingSessions
+        self.sessionTitles = sessionTitles
     }
 
     enum CodingKeys: String, CodingKey {
@@ -167,6 +175,8 @@ struct AppSettingsData: Codable, Equatable, Sendable {
         case showParseErrorBadge
         case statuslinePrefs
         case sessionSources
+        case floatingSessions
+        case sessionTitles
     }
 
     init(from decoder: Decoder) throws {
@@ -240,6 +250,14 @@ struct AppSettingsData: Codable, Equatable, Sendable {
             [SessionSource].self,
             forKey: .sessionSources
         ) ?? AppSettingsData.default.sessionSources
+        self.floatingSessions = try c.decodeIfPresent(
+            FloatingSessionsPrefs.self,
+            forKey: .floatingSessions
+        ) ?? AppSettingsData.default.floatingSessions
+        self.sessionTitles = try c.decodeIfPresent(
+            [SessionTitle].self,
+            forKey: .sessionTitles
+        ) ?? AppSettingsData.default.sessionTitles
     }
 
     private static func normalizePinnedSessionIds(_ ids: [String], defaultProvider: ProviderKind) -> [String] {
@@ -402,7 +420,9 @@ struct AppSettingsStorage: Sendable {
                 showParseWarningBadge: data.showParseWarningBadge,
                 showParseErrorBadge: data.showParseErrorBadge,
                 statuslinePrefs: data.statuslinePrefs,
-                sessionSources: data.sessionSources
+                sessionSources: data.sessionSources,
+                floatingSessions: data.floatingSessions,
+                sessionTitles: data.sessionTitles
             )
             let encoder = JSONEncoder()
             encoder.outputFormatting = [.prettyPrinted, .sortedKeys]

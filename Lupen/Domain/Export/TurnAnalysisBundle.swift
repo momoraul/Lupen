@@ -77,7 +77,8 @@ struct TurnAnalysisBundle: Sendable, Equatable {
         let startedAt: Date?
         let endedAt: Date?
         let stepCount: Int
-        let billableStepCount: Int
+        /// `nil` when only the turn as a whole has usage, as Codex turns do.
+        let billableStepCount: Int?
         let isComplete: Bool
         let isInterrupted: Bool
         let endedWithApiError: Bool

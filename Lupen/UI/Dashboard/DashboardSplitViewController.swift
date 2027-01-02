@@ -11,6 +11,12 @@ final class DashboardSplitViewController: NSSplitViewController {
     private let sessionListVC: SessionListViewController
     private let turnOutlineVC: TurnOutlineViewController
     private let detailVC: DetailViewController
+    private let overviewVC: SessionOverviewViewController
+
+    /// Overview covers the turn outline and the detail pane; both stay loaded
+    /// underneath so switching back keeps their selection and scroll.
+    private(set) var paneMode: DashboardPaneMode
+    var onPaneModeChanged: ((DashboardPaneMode) -> Void)?
 
     /// Right-pane container and its view controller. Stored rather than
     /// `viewDidLoad` locals because reattaching the detail pane after it
@@ -101,7 +107,9 @@ final class DashboardSplitViewController: NSSplitViewController {
     /// constraints — Apple's own apps work around it the same way. We
     /// snapshot the width on every resize and restore it on first
     /// appearance.
-    private static let sidebarWidthDefaultsKey = "Lupen.DashboardSidebarWidth"
+    /// V2: the first key holds widths of the right pane.
+    private static let sidebarWidthDefaultsKey = "Lupen.DashboardSidebarWidthV2"
+    private static let defaultSidebarWidth: CGFloat = 240
 
     /// Guard against the initial-layout `splitViewDidResizeSubviews`
     /// clobbering the just-read saved width. AppKit fires that
@@ -113,6 +121,8 @@ final class DashboardSplitViewController: NSSplitViewController {
     init(
         store: AppStateStore,
         settings: AppSettings,
+        openSessionBoard: OpenSessionBoard? = nil,
+        expandedGroupsStorage: ExpandedGroupsStorage = ExpandedGroupsStorage(),
         automaticSessionSelectionEnabled: Bool = true,
         defaults: UserDefaults = .standard,
         detailWindowFrameAutosaveName: String? = DetailPaneWindowController.defaultFrameAutosaveName
@@ -124,10 +134,14 @@ final class DashboardSplitViewController: NSSplitViewController {
         self.sessionListVC = SessionListViewController(
             store: store,
             settings: settings,
+            openSessionBoard: openSessionBoard,
+            expandedGroupsStorage: expandedGroupsStorage,
             automaticSessionSelectionEnabled: automaticSessionSelectionEnabled
         )
         self.turnOutlineVC = TurnOutlineViewController(store: store)
         self.detailVC = DetailViewController(store: store)
+        self.overviewVC = SessionOverviewViewController(store: store, board: openSessionBoard, defaults: defaults)
+        self.paneMode = DashboardPaneMode.stored(in: defaults)
         super.init(nibName: nil, bundle: nil)
     }
 
@@ -149,6 +163,7 @@ final class DashboardSplitViewController: NSSplitViewController {
 
         rightContainerVC.addChild(turnOutlineVC)
         rightContainerVC.addChild(detailVC)
+        rightContainerVC.addChild(overviewVC)
 
         let turnView = turnOutlineVC.view
         let detailView = detailVC.view
@@ -218,6 +233,21 @@ final class DashboardSplitViewController: NSSplitViewController {
             detachedStrip.heightAnchor.constraint(equalToConstant: Self.detailMinimizedHeight),
         ]
 
+        let overviewView = overviewVC.view
+        overviewView.translatesAutoresizingMaskIntoConstraints = false
+        rightContainer.addSubview(overviewView)
+        NSLayoutConstraint.activate([
+            overviewView.topAnchor.constraint(equalTo: rightContainer.topAnchor),
+            overviewView.leadingAnchor.constraint(equalTo: rightContainer.leadingAnchor),
+            overviewView.trailingAnchor.constraint(equalTo: rightContainer.trailingAnchor),
+            overviewView.bottomAnchor.constraint(equalTo: rightContainer.bottomAnchor),
+        ])
+        overviewVC.onTurnSelected = { [weak self] sessionId, turnId in
+            self?.setPaneMode(.turns)
+            self?.turnOutlineVC.revealTurn(id: turnId, sessionId: sessionId)
+        }
+        applyPaneMode()
+
         // Outer split: sidebar | right container.
         splitView.isVertical = true
         // Deliberately no `autosaveName` on the outer split — AppKit's
@@ -239,6 +269,7 @@ final class DashboardSplitViewController: NSSplitViewController {
             // priority ②) — no-op once its unit is imported.
             self.store.prioritizeSessionImport?(session.rawSessionId)
             self.turnOutlineVC.showSession(sessionId: session.id)
+            self.overviewVC.showSession(sessionId: session.id)
             self.turnOutlineVC.setHighlightQuery(
                 self.sessionListVC.currentQuery,
                 scope: self.sessionListVC.currentSearchTextScope
@@ -252,6 +283,7 @@ final class DashboardSplitViewController: NSSplitViewController {
         sessionListVC.onSelectionCleared = { [weak self] in
             self?.turnOutlineVC.clear()
             self?.detailVC.clearSelection()
+            self?.overviewVC.clear()
         }
 
         turnOutlineVC.onStepSelected = { [weak self] step, turn in
@@ -410,7 +442,7 @@ final class DashboardSplitViewController: NSSplitViewController {
         // window — and the height constraint it drives is deactivated,
         // so without this guard the call would silently do nothing while
         // still flipping `isDetailMinimized` out of sync.
-        guard detachCoordinator.state == .attached else { return }
+        guard detachCoordinator.state == .attached, paneMode == .turns else { return }
         guard let constraint = detailHeightConstraint else { return }
 
         let willMinimize = !isDetailMinimized
@@ -440,6 +472,35 @@ final class DashboardSplitViewController: NSSplitViewController {
             constraint.animator().constant = targetHeight
             view.layoutSubtreeIfNeeded()
         }
+    }
+
+    // MARK: - Overview / Turns
+
+    func setPaneMode(_ mode: DashboardPaneMode) {
+        guard mode != paneMode else { return }
+        paneMode = mode
+        mode.store(in: defaults)
+        applyPaneMode()
+        onPaneModeChanged?(mode)
+    }
+
+    /// Overview of one session, whatever the sidebar currently shows.
+    func showOverview(sessionId: String, sourceId: String? = nil) {
+        setPaneMode(.overview)
+        sessionListVC.revealSession(id: sessionId, sourceId: sourceId)
+    }
+
+    private func applyPaneMode() {
+        let showsOverview = paneMode == .overview
+        overviewVC.view.isHidden = !showsOverview
+        turnOutlineVC.view.isHidden = showsOverview
+        innerSeparator.isHidden = showsOverview
+        detachedStrip.isHidden = showsOverview
+        // In its own window the detail pane is not covered by the overview.
+        if detailVC.view.superview === rightContainer {
+            detailVC.view.isHidden = showsOverview
+        }
+        overviewVC.isActive = showsOverview
     }
 
     // MARK: - Detach / reattach view surgery
@@ -475,10 +536,12 @@ final class DashboardSplitViewController: NSSplitViewController {
     }
 
     @objc func navigateToNextMatch(_ sender: Any?) {
+        setPaneMode(.turns)
         turnOutlineVC.navigateToNextMatch(sender)
     }
 
     @objc func navigateToPreviousMatch(_ sender: Any?) {
+        setPaneMode(.turns)
         turnOutlineVC.navigateToPreviousMatch(sender)
     }
 
@@ -539,6 +602,7 @@ final class DashboardSplitViewController: NSSplitViewController {
     /// View → "Show Only Matching Turns" (⌥⌘F). Narrows the turn outline
     /// to the turns the current search matched.
     @objc func toggleMatchingTurnsOnly(_ sender: Any?) {
+        setPaneMode(.turns)
         turnOutlineVC.setShowsMatchesOnly(!turnOutlineVC.showsMatchesOnly)
     }
 
@@ -564,7 +628,7 @@ final class DashboardSplitViewController: NSSplitViewController {
             return true
         case #selector(toggleDetailPane(_:)):
             // Minimize/expand has no meaning while the pane is a window.
-            return detachCoordinator.state == .attached
+            return detachCoordinator.state == .attached && paneMode == .turns
         case #selector(toggleMatchingTurnsOnly(_:)):
             menuItem.state = turnOutlineVC.showsMatchesOnly ? .on : .off
             // Nothing to narrow to without a query.
@@ -591,6 +655,9 @@ final class DashboardSplitViewController: NSSplitViewController {
     var rightPaneContainerForTesting: NSView { rightContainer }
     var rightPaneViewControllerForTesting: NSViewController { rightContainerVC }
     var turnOutlineViewForTesting: NSView { turnOutlineVC.view }
+    var turnOutlineViewControllerForTesting: TurnOutlineViewController { turnOutlineVC }
+    var overviewViewControllerForTesting: SessionOverviewViewController { overviewVC }
+    var sessionListViewControllerForTesting: SessionListViewController { sessionListVC }
     var detailHeightConstraintForTesting: NSLayoutConstraint? { detailHeightConstraint }
 
     // MARK: - Sidebar width persistence
@@ -602,12 +669,11 @@ final class DashboardSplitViewController: NSSplitViewController {
         // dragged the divider and we'd snap back on every reopen.
         guard !didRestoreSidebarWidth else { return }
         defer { didRestoreSidebarWidth = true }
-        guard let saved = defaults.object(forKey: Self.sidebarWidthDefaultsKey) as? Double,
-              saved.isFinite, saved > 0
-        else { return }
+        let saved = (defaults.object(forKey: Self.sidebarWidthDefaultsKey) as? Double)
+            .flatMap { $0.isFinite && $0 > 0 ? CGFloat($0) : nil }
         // setPosition is clamped against splitViewItem min/max thickness, so
         // a stale value larger/smaller than the current bounds is harmless.
-        splitView.setPosition(CGFloat(saved), ofDividerAt: 0)
+        splitView.setPosition(saved ?? Self.defaultSidebarWidth, ofDividerAt: 0)
     }
 
     override func splitViewDidResizeSubviews(_ notification: Notification) {
@@ -617,9 +683,8 @@ final class DashboardSplitViewController: NSSplitViewController {
         // width, so persisting here would overwrite the stored value
         // with whatever the default layout produced.
         guard didRestoreSidebarWidth else { return }
-        guard splitView.subviews.indices.contains(0) else { return }
-        let width = splitView.subviews[0].bounds.width
-        guard width > 0 else { return }
+        // Not `subviews`: they are in drawing order, which puts the right pane first.
+        guard let width = splitView.arrangedSubviews.first?.frame.width, width > 0 else { return }
         defaults.set(Double(width), forKey: Self.sidebarWidthDefaultsKey)
     }
 }
@@ -665,6 +730,7 @@ extension DashboardSplitViewController: DetailPaneDetachHost {
 
         detailVC.removeFromParent()
         detailVC.view.removeFromSuperview()
+        detailVC.view.isHidden = false
     }
 
     /// Put the detail pane back under the turn outline, restoring the
@@ -691,6 +757,7 @@ extension DashboardSplitViewController: DetailPaneDetachHost {
 
         isDetailMinimized = wasMinimizedBeforeDetach
         detailVC.setMinimized(wasMinimizedBeforeDetach)
+        applyPaneMode()
         rightContainer.layoutSubtreeIfNeeded()
     }
 }

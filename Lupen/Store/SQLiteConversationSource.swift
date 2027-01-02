@@ -164,6 +164,20 @@ struct SQLiteConversationSource: Sendable {
         )
     }
 
+    // MARK: - Session overview
+
+    /// What was said in a session, tools left out, in conversation order.
+    func dialogueSteps(sessionId: String) throws -> [DialogueStep] {
+        try store.dialogueSteps(sessionId: sessionId)
+    }
+
+    /// The transcript the recap lines are read from. Codex writes none.
+    func recapTranscript(sessionId: String) -> URL? {
+        guard provider == .claudeCode else { return nil }
+        let path = try? store.primarySourcePath(sessionRawId: ProviderScopedID.rawID(from: sessionId))
+        return path.map { URL(fileURLWithPath: $0) }
+    }
+
     // MARK: - Steps on expand
 
     /// Materializes one turn's UI-grade steps. Never touches any line

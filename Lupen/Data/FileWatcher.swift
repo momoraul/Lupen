@@ -13,8 +13,14 @@ import CoreServices
 ///
 /// The callback signature is kept for source compatibility — `onFileAppend`
 /// passes an empty `Data()` (callers already discarded it with `_`).
+///
+/// Nothing here waits for the stream. Starting one is a call to `fseventsd`,
+/// which takes seconds to answer when that is busy, and callers are on the
+/// main thread.
 final class FileWatcher: @unchecked Sendable {
     private let queue = DispatchQueue(label: "com.momoraul.lupen.filewatcher", qos: .utility)
+    /// `queue` access only. Not private for the tests of `dispatchEvents`.
+    var followsFolders = false
 
     private nonisolated(unsafe) var stream: FSEventStreamRef?
     private nonisolated(unsafe) var onFileAppend: ((URL, Data) -> Void)?
@@ -22,7 +28,8 @@ final class FileWatcher: @unchecked Sendable {
 
     init() {}
 
-    deinit { stopAll() }
+    // Without `queue`: this may be running on it.
+    deinit { tearDownStream() }
 
     /// `onFileAppend` receives an empty `Data()` — FSEvents is path-only and
     /// callers don't read the bytes here.
@@ -30,8 +37,7 @@ final class FileWatcher: @unchecked Sendable {
         onFileAppend: @escaping @Sendable (URL, Data) -> Void,
         onDirectoryChange: @escaping @Sendable () -> Void
     ) {
-        queue.sync { [weak self] in
-            guard let self else { return }
+        queue.async { [self] in
             self.onFileAppend = onFileAppend
             self.onDirectoryChange = onDirectoryChange
         }
@@ -40,10 +46,13 @@ final class FileWatcher: @unchecked Sendable {
     /// Watches the full subtree of `directory`. Tears down any existing stream
     /// first. Event latency is 250ms — live appends still arrive ahead of the
     /// debounced rebuild (300ms+), so the user perceives no delay.
-    nonisolated func startWatching(directory: URL) {
-        queue.sync { [weak self] in
-            guard let self else { return }
-            self.tearDownStreamLocked()
+    ///
+    /// `followsFolders`: also report folders that moved or went away, and
+    /// events macOS dropped, as a directory change.
+    nonisolated func startWatching(directory: URL, followsFolders: Bool = false) {
+        queue.async { [self] in
+            self.tearDownStream()
+            self.followsFolders = followsFolders
 
             var context = FSEventStreamContext(
                 version: 0,
@@ -90,15 +99,18 @@ final class FileWatcher: @unchecked Sendable {
 
     /// Stops watching and releases resources.
     nonisolated func stopAll() {
-        queue.sync { [weak self] in
-            self?.tearDownStreamLocked()
-        }
+        queue.async { [self] in tearDownStream() }
+    }
+
+    /// Test seam: returns once the calls made so far have taken effect.
+    nonisolated func waitUntilSettled() {
+        queue.sync {}
     }
 
     // MARK: - Private
 
-    /// Caller must already be on `queue`.
-    private func tearDownStreamLocked() {
+    /// Caller must already be on `queue`, except for `deinit`.
+    private nonisolated func tearDownStream() {
         guard let stream = self.stream else { return }
         FSEventStreamStop(stream)
         FSEventStreamInvalidate(stream)
@@ -114,7 +126,8 @@ final class FileWatcher: @unchecked Sendable {
     /// Routing entry point invoked from the FSEvents callback. Filters to
     /// Claude JSONL files and workflow metadata JSON files, then classifies
     /// each event as append vs. new file based on its flags.
-    fileprivate func dispatchEvents(paths: [String], flags: [FSEventStreamEventFlags]) {
+    /// Not private so that tests can hand it events macOS would send late.
+    func dispatchEvents(paths: [String], flags: [FSEventStreamEventFlags]) {
         guard let onFileAppend, let onDirectoryChange else { return }
 
         var sawDirectoryMutation = false
@@ -127,7 +140,10 @@ final class FileWatcher: @unchecked Sendable {
         for (index, path) in paths.enumerated() {
             let isJSONL = path.hasSuffix(".jsonl")
             let isWorkflowMetadata = Self.isWorkflowMetadataPath(path)
-            guard isJSONL || isWorkflowMetadata else { continue }
+            guard isJSONL || isWorkflowMetadata else {
+                if followsFolders, Self.concealsFileChanges(flags[index]) { sawDirectoryMutation = true }
+                continue
+            }
             if isJSONL { jsonlCount += 1 }
             if isWorkflowMetadata { workflowMetadataCount += 1 }
             let flag = flags[index]
@@ -193,6 +209,15 @@ final class FileWatcher: @unchecked Sendable {
                 context: "FileWatcher"
             )
         }
+    }
+
+    /// A moved or deleted folder reports nothing for the files in it, and
+    /// under load macOS drops events and names only a folder to look through.
+    private static func concealsFileChanges(_ flags: FSEventStreamEventFlags) -> Bool {
+        func has(_ flag: Int) -> Bool { flags & FSEventStreamEventFlags(flag) != 0 }
+        return has(kFSEventStreamEventFlagMustScanSubDirs)
+            || has(kFSEventStreamEventFlagItemIsDir)
+                && (has(kFSEventStreamEventFlagItemRenamed) || has(kFSEventStreamEventFlagItemRemoved))
     }
 
     private static func isWorkflowMetadataPath(_ path: String) -> Bool {

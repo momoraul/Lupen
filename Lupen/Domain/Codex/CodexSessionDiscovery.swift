@@ -82,6 +82,18 @@ struct CodexSessionDiscovery: Sendable {
         )
     }
 
+    /// Codex turns a rollout that was not written to for a week into
+    /// `rollout-….jsonl.zst`, which Lupen cannot read.
+    static func isCompressed(_ path: String) -> Bool {
+        !FileManager.default.fileExists(atPath: path)
+            && FileManager.default.fileExists(atPath: path + ".zst")
+    }
+
+    /// A rollout is named after its session: `rollout-<time>-<uuid>.jsonl`.
+    static func rawSessionId(ofRolloutAt path: String) -> String {
+        String(URL(fileURLWithPath: path).deletingPathExtension().lastPathComponent.suffix(36))
+    }
+
     private func isCodexRolloutFile(_ url: URL) -> Bool {
         url.pathExtension == "jsonl" &&
         url.deletingPathExtension().lastPathComponent.hasPrefix("rollout-")

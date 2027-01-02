@@ -56,6 +56,8 @@ struct ClaudeMetadataScanner: Sendable {
         var prunedSources = 0
         var seededSessions = 0
         var prunedSessions = 0
+        /// Changed files left alone because their session is resting.
+        var restingPaths: Set<String> = []
     }
 
     let writer: any ImportWriting
@@ -65,18 +67,66 @@ struct ClaudeMetadataScanner: Sendable {
 
     @discardableResult
     func scan(projectsDirectory: URL) throws -> Summary {
-        let inventory = FileDiscovery()
-            .discoverJSONLFilesWithDiagnostics(in: projectsDirectory)
-        let discovered = inventory.files
+        try scan(
+            FileDiscovery().discoverJSONLFilesWithDiagnostics(in: projectsDirectory),
+            under: projectsDirectory
+        )
+    }
+
+    /// A path that `isResting` keeps its row as it is, changed or not: a new
+    /// file is not registered yet, and none is taken for vanished.
+    @discardableResult
+    func scan(
+        _ inventory: DiscoveryResult<FileDiscovery.DiscoveredFile>,
+        under projectsDirectory: URL,
+        isResting: (String) -> Bool = { _ in false }
+    ) throws -> Summary {
         var summary = Summary()
-        summary.discoveredFiles = discovered.count
 
         // Pruning is scoped to the scanned root so a partial scan can
         // never delete sources registered from elsewhere.
         let rootPrefix = projectsDirectory.standardizedFileURL.path
         let known = try writer.allSourceFiles().filter { Self.isPath($0.path, under: rootPrefix) }
         let knownByPath = Dictionary(uniqueKeysWithValues: known.map { ($0.path, $0) })
+        let discoveredPaths = try register(
+            inventory.files, knownByPath: knownByPath, isResting: isResting, summary: &summary
+        )
 
+        summary.inventoryComplete = inventory.isComplete && summary.skippedUnreadable == 0
+        if summary.inventoryComplete {
+            let vanished = known.map(\.path).filter { !discoveredPaths.contains($0) }
+            try writer.deleteSources(paths: vanished)
+            summary.prunedSources = vanished.count
+            summary.prunedSessions = try writer.pruneSessionsWithoutSources()
+        }
+
+        return summary
+    }
+
+    /// Looks at these files only. For files a full scan has already found:
+    /// nothing is discovered or pruned here.
+    @discardableResult
+    func scan(changed files: [FileDiscovery.DiscoveredFile]) throws -> Summary {
+        var summary = Summary()
+        var knownByPath: [String: StoreSourceFile] = [:]
+        for file in files {
+            let path = file.url.standardizedFileURL.path
+            knownByPath[path] = try writer.sourceFile(path: path)
+        }
+        _ = try register(files, knownByPath: knownByPath, isResting: { _ in false }, summary: &summary)
+        summary.inventoryComplete = summary.skippedUnreadable == 0
+        return summary
+    }
+
+    /// Registers what is new or changed among `discovered` and seeds the
+    /// shells. Returns the path of every file given.
+    private func register(
+        _ discovered: [FileDiscovery.DiscoveredFile],
+        knownByPath: [String: StoreSourceFile],
+        isResting: (String) -> Bool,
+        summary: inout Summary
+    ) throws -> Set<String> {
+        summary.discoveredFiles = discovered.count
         var sourcesToUpsert: [StoreSourceFile] = []
         var seeds: [String: ShellSeed] = [:]
         var discoveredPaths = Set<String>()
@@ -101,6 +151,10 @@ struct ClaudeMetadataScanner: Sendable {
                     summary.unchangedSources += 1
                     return
                 }
+                if isResting(path) {
+                    summary.restingPaths.insert(path)
+                    return
+                }
                 if knownByPath[path] == nil {
                     summary.newSources += 1
                 } else {
@@ -118,6 +172,10 @@ struct ClaudeMetadataScanner: Sendable {
                     modifiedAt: stat.modifiedAt,
                     fingerprint: fingerprint,
                     parseState: .metadata,
+                    // What the rows still in place were read from.
+                    lineCount: knownByPath[path]?.lineCount,
+                    rejectedLineCount: knownByPath[path]?.rejectedLineCount,
+                    importedAt: knownByPath[path]?.importedAt,
                     sessionRawId: sessionRawId,
                     isSubagent: file.isSubagent,
                     subagentParentRawId: file.subagentParentSessionId,
@@ -152,16 +210,7 @@ struct ClaudeMetadataScanner: Sendable {
         let shellRows = seeds.values.map(\.sessionRow).sorted { $0.id < $1.id }
         try writer.seedSessionShells(shellRows)
         summary.seededSessions = shellRows.count
-
-        summary.inventoryComplete = inventory.isComplete && summary.skippedUnreadable == 0
-        if summary.inventoryComplete {
-            let vanished = known.map(\.path).filter { !discoveredPaths.contains($0) }
-            try writer.deleteSources(paths: vanished)
-            summary.prunedSources = vanished.count
-            summary.prunedSessions = try writer.pruneSessionsWithoutSources()
-        }
-
-        return summary
+        return discoveredPaths
     }
 
     // MARK: - Shell seeds
@@ -341,6 +390,9 @@ struct ClaudeMetadataScanner: Sendable {
     // MARK: - Filesystem facts
 
     private func fileStat(_ url: URL) -> (byteSize: Int64, modifiedAt: Date?)? {
+        // A URL kept from an earlier scan still holds that scan's answer.
+        var url = url
+        url.removeAllCachedResourceValues()
         guard let values = try? url.resourceValues(
             forKeys: [.fileSizeKey, .contentModificationDateKey]
         ), let size = values.fileSize else { return nil }

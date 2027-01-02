@@ -54,6 +54,8 @@ struct CodexMetadataScanner: Sendable {
         var seededSessions = 0
         var visibleSessions = 0
         var prunedSessions = 0
+        /// Changed, but left as they were because their session is resting.
+        var restingPaths: Set<String> = []
     }
 
     let writer: any ImportWriting
@@ -61,8 +63,9 @@ struct CodexMetadataScanner: Sendable {
 
     // MARK: - Scan
 
+    /// A changed file that `isResting` keeps its row as it is.
     @discardableResult
-    func scan(codexHome: URL) throws -> Summary {
+    func scan(codexHome: URL, isResting: (String) -> Bool = { _ in false }) throws -> Summary {
         let discovery = CodexSessionDiscovery(codexHome: codexHome)
         let inventory = discovery.discoverRolloutFilesWithDiagnostics()
         let files = inventory.files
@@ -124,8 +127,21 @@ struct CodexMetadataScanner: Sendable {
         // loader rules — see `rootRawSessionId`).
         let goodMetadata = scanned.compactMap(\.metadata)
         summary.failedSources = scanned.count - goodMetadata.count
-        let knownRawIds = Set(goodMetadata.map(\.id))
-        let parentByRawId = Self.parentMap(for: goodMetadata)
+        var discoveredPaths = Set(scanned.map(\.path))
+        var knownRawIds = Set(goodMetadata.map(\.id))
+        var parentByRawId = Self.parentMap(for: goodMetadata)
+        // The rows of a compressed rollout are all that is left to show of it.
+        // One that was never read has none, and would wait for ever.
+        for source in known where source.parseState == .imported
+            && !discoveredPaths.contains(source.path)
+            && CodexSessionDiscovery.isCompressed(source.path) {
+            discoveredPaths.insert(source.path)
+            let rawId = CodexSessionDiscovery.rawSessionId(ofRolloutAt: source.path)
+            knownRawIds.insert(rawId)
+            if let parent = source.subagentParentRawId, parent != rawId, parentByRawId[rawId] == nil {
+                parentByRawId[rawId] = parent
+            }
+        }
         let groups = Dictionary(grouping: goodMetadata) { metadata in
             Self.rootRawSessionId(
                 startingAt: metadata.id,
@@ -136,9 +152,7 @@ struct CodexMetadataScanner: Sendable {
 
         // Pass 3: desired source rows, diffed against what's registered.
         var sourcesToUpsert: [StoreSourceFile] = []
-        var discoveredPaths = Set<String>()
         for file in scanned {
-            discoveredPaths.insert(file.path)
             let groupId = file.metadata.map { metadata in
                 Self.rootRawSessionId(
                     startingAt: metadata.id,
@@ -174,6 +188,8 @@ struct CodexMetadataScanner: Sendable {
                 if desired != existing {
                     sourcesToUpsert.append(desired)
                 }
+            } else if isResting(file.path) {
+                summary.restingPaths.insert(file.path)
             } else {
                 summary.changedSources += 1
                 sourcesToUpsert.append(desired)

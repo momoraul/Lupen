@@ -13,13 +13,21 @@ import AppKit
 @MainActor
 enum StatusBarMenuBuilder {
 
-    static func makeMenu(target: AnyObject, verifyTitle: String) -> NSMenu {
+    static func makeMenu(
+        target: AnyObject, verifyTitle: String, showsFloatingSessions: Bool = false
+    ) -> NSMenu {
         let menu = NSMenu()
 
         menu.addItem(item(
             "Open Dashboard", #selector(AppDelegate.openDashboard(_:)),
             key: "0", mask: [.command], target: target
         ))
+        let floatingItem = item(
+            "Floating Sessions", #selector(AppDelegate.toggleFloatingSessions(_:)),
+            key: "", mask: [], target: target
+        )
+        floatingItem.state = showsFloatingSessions ? .on : .off
+        menu.addItem(floatingItem)
         menu.addItem(.separator())
         menu.addItem(item(
             "Reports…", #selector(AppDelegate.openReports(_:)),

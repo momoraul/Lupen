@@ -68,6 +68,10 @@ Lupen breaks the number down and recomputes each cost from the raw tokens.
 
 - **Provider mode** — Choose Claude Code or Codex. Lupen shows only that provider's sessions, conversations, dropdown totals, reports, diagnostics, and verification results.
 - **Cost drift verification** — Run the **Verify Usage** window to recompute every cost from raw tokens and the public price table, then diff it against the reported total; any difference is flagged. Claude Code is checked against its per-request totals; Codex gets an independent local verifier over rollout `token_count` events.
+- **Session overview** — See the last prompt and answer, decisions awaiting your input, and earlier work. Switch between Overview and Turns without calling an AI service.
+- **Open now** — Open Claude Code sessions appear at the top of the session list with their current activity.
+- **Floating Sessions** — Keep open Claude Code and optionally Codex sessions visible in an always-on-top window. Choose **Mark as Seen** on a waiting session to dim its badge and remove it from the unseen count without sending a reply or granting permission. A new question lights the badge again. Floating Sessions is off by default.
+- **Reply to Claude Code** — Send prompts, file paths, or a registered skill or plugin command from the floating window. The optional reply plugin verifies each signed message. Install it once in **Settings ▸ Floating Sessions**. Lupen updates it at launch. Open sessions pick up updates automatically. See [Security](SECURITY.md#replying-to-a-session-off-by-default).
 - **Search and resume** — Full-text search finds a session by any prompt it contains (across every turn), plus its project and slug. Reopen any result in Claude Code (or Codex) to pick up where you left off — Lupen runs `claude --resume` / `codex resume` in a new Terminal window, or copies the command for you.
 - **Turn boundaries that match Anthropic's API** — Lupen uses `stop_reason` to mark Turn boundaries instead of timestamps. Tool-use loops stay inside one Turn instead of fragmenting into a dozen rows.
 - **Codex rollout support** — Lupen reads `~/.codex/sessions/YYYY/MM/DD/rollout-*.jsonl`, normalizes cached input, preserves reasoning tokens, handles cumulative token deltas, and watches new day folders live.
@@ -75,7 +79,7 @@ Lupen breaks the number down and recomputes each cost from the raw tokens.
 - **Origin-tagged attachment tracking** — File paths, image bytes, and URLs are classified by where they entered the conversation (inline prompt, tool input, tool output, reply, …) so you can see what's filling the context window.
 - **5-hour limit tracking** — A Bayesian estimate of `$ per 1 % of limit consumed` across your last 7 days, surfaced in the menu-bar icon's ring tint (yellow at 70 %, orange at 90 %, red at 100 %).
 - **Scriptable `lupen` CLI** — The same app binary is a command line over the same local index: every report as a table, `--json`, or `--csv`, plus `verify` / `budget` exit-code gates for a CI step or commit hook. See [Command line](#command-line).
-- **Zero network** — Lupen only reads local Claude Code and Codex files on disk. No API keys, no telemetry, no cloud sync.
+- **Local by design** — Lupen reads local session data without AI API calls, telemetry, or cloud sync. Optional update checks use Sparkle.
 
 ## Install
 
@@ -141,10 +145,10 @@ every price checked against the raw tokens, without anything leaving my Mac.
 
 Lupen reads local session files on your Mac:
 
-- Claude Code: `~/.claude/projects/**/*.jsonl`
-- Codex: `$CODEX_HOME/sessions/**/rollout-*.jsonl` or `~/.codex/sessions/**/rollout-*.jsonl`
+- Claude Code: `~/.claude/projects/**/*.jsonl`, and `~/.claude/sessions/*.json` for which sessions are open (plus `.git/logs/HEAD` in the folders they worked in for commit titles, and `.git/HEAD` if you turn on branches)
+- Codex: `$CODEX_HOME/sessions/**/rollout-*.jsonl` or `~/.codex/sessions/**/rollout-*.jsonl`, session titles in `session_index.jsonl`, and lock file names and status in `thread-writer-locks/` when Floating Sessions lists Codex.
 
-It makes **zero network requests**. No telemetry, no analytics, no cloud sync.
+During normal operation it makes **zero network requests**. Optional Sparkle update checks are the only network exception. No telemetry, no analytics, no cloud sync.
 Your conversations, prompts, file paths, and attachments never leave your
 machine. The `Info.plist` carries no `NSAppTransportSecurity` block because
 Lupen opens no sockets — you can confirm this with Little Snitch or any

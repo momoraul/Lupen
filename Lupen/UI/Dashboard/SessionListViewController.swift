@@ -30,6 +30,7 @@ final class SessionListViewController: NSViewController, NSOutlineViewDataSource
     private let store: AppStateStore
     private let settings: AppSettings
     private let automaticSessionSelectionEnabled: Bool
+    private let openSessionBoard: OpenSessionBoard?
     private let providerModeControl = ProviderModePopupButton(frame: .zero, pullsDown: false)
     private let searchField = NSSearchField()
     /// SF-Symbol-only button sitting to the right of the search field.
@@ -67,6 +68,11 @@ final class SessionListViewController: NSViewController, NSOutlineViewDataSource
     private var rootNodes: [SessionListNode] = []
     /// Flat lookup to re-find a session node after a reload.
     private var sessionNodesById: [String: SessionListNode] = [:]
+    /// Rows of the Open now group. A session can have one here and one in its
+    /// project group, so the two are looked up separately.
+    private var openNodesById: [String: SessionListNode] = [:]
+    /// Session another surface asked to show; selected as soon as it is listed.
+    private var pendingRevealSessionId: String?
     /// Last selected session per provider mode. Provider switches should
     /// restore the relevant context instead of clearing the conversation
     /// pane and waiting for the user to click a row again.
@@ -201,6 +207,9 @@ final class SessionListViewController: NSViewController, NSOutlineViewDataSource
         /// Pinned session ids. Affects Flat ordering and the pin icon on
         /// every cell in both modes.
         var pinnedIds: Set<String>
+        /// Open now rows in display order. Their texts change far more often
+        /// than the tree and are refreshed in place instead.
+        var openSessionIds: [String] = []
 
         struct SessionFingerprint: Equatable {
             let id: String
@@ -254,11 +263,13 @@ final class SessionListViewController: NSViewController, NSOutlineViewDataSource
     init(
         store: AppStateStore,
         settings: AppSettings,
+        openSessionBoard: OpenSessionBoard? = nil,
         expandedGroupsStorage: ExpandedGroupsStorage = ExpandedGroupsStorage(),
         automaticSessionSelectionEnabled: Bool = true
     ) {
         self.store = store
         self.settings = settings
+        self.openSessionBoard = openSessionBoard
         self.expandedGroupsStorage = expandedGroupsStorage
         self.automaticSessionSelectionEnabled = automaticSessionSelectionEnabled
         // Rehydrate before the first `reloadData()` runs so the initial
@@ -307,6 +318,8 @@ final class SessionListViewController: NSViewController, NSOutlineViewDataSource
         reloadData()
         startObserving()
         observeWallClockTicks()
+        openSessionBoard?.start()
+        observeOpenSessions()
     }
 
     deinit {
@@ -802,6 +815,7 @@ final class SessionListViewController: NSViewController, NSOutlineViewDataSource
             _ = settings.activeProvider
             _ = settings.activeSourceId
             _ = settings.pinnedSessionIds
+            _ = settings.sessionTitles
         } onChange: { [weak self] in
             DispatchQueue.main.async {
                 LoggerService.shared.debug(
@@ -978,14 +992,15 @@ final class SessionListViewController: NSViewController, NSOutlineViewDataSource
 
     private func reloadData() {
         updateSearchCoverageHint()
+        clearFilterHidingPendingReveal()
         // 1) Remember what was selected so we can restore after the reload.
-        let previousSelection: (provider: ProviderKind, id: String)? = {
+        let previousSelection: (provider: ProviderKind, id: String, isOpenRow: Bool)? = {
             let row = outlineView.selectedRow
             guard row >= 0,
                   let node = outlineView.item(atRow: row) as? SessionListNode,
-                  case .session(let session) = node.kind
+                  let session = node.session
             else { return nil }
-            return (session.provider, session.id)
+            return (session.provider, session.id, node.isOpenRow)
         }()
         if let previousSelection {
             selectedSessionIdByProvider[previousSelection.provider] = previousSelection.id
@@ -1025,6 +1040,7 @@ final class SessionListViewController: NSViewController, NSOutlineViewDataSource
             pendingAutoSelectProvider = automaticSessionSelectionEnabled ? activeProvider : nil
             rootNodes = []
             sessionNodesById = [:]
+            openNodesById = [:]
             lastRenderSnapshot = RenderSnapshot(
                 sessionFingerprints: [],
                 visibleCounts: [:],
@@ -1066,6 +1082,7 @@ final class SessionListViewController: NSViewController, NSOutlineViewDataSource
         // "active or not" decision. Calling `isSessionActive` per-cell
         // against `Date()` would risk a boundary flip mid-render.
         let now = Date()
+        let openRows = openSessionRows()
         let snapshot = RenderSnapshot(
             sessionFingerprints: sessionsVisibleInCurrentMode.map { session in
                 let resolved = sessionTitleResolved(for: session)
@@ -1086,7 +1103,8 @@ final class SessionListViewController: NSViewController, NSOutlineViewDataSource
             filter: currentFilter,
             layoutMode: layoutMode,
             activeProvider: activeProvider,
-            pinnedIds: pinnedIds
+            pinnedIds: pinnedIds,
+            openSessionIds: openRows.map(\.session.id)
         )
         updateCodexLoadSummary(activeProvider: activeProvider)
         if snapshot == lastRenderSnapshot && !rootNodes.isEmpty {
@@ -1116,13 +1134,26 @@ final class SessionListViewController: NSViewController, NSOutlineViewDataSource
         //    tree builder depending on the user's layout preference.
         let sessionsForGrouping = store.filteredSessions(
             currentFilter,
-            provider: activeProvider
+            provider: activeProvider,
+            titles: settings.sessionTitles
         )
         let newRoots: [SessionListNode]
         let newSessionNodes: [String: SessionListNode]
-        let selectionToRestore = providerModeChanged
+        let revealId = pendingRevealSessionId.flatMap { id in
+            sessionsVisibleInCurrentMode.contains { $0.id == id } ? id : nil
+        }
+        // The rows of a source come some time after the switch to it.
+        let isFirstListAfterSwitch = providerModeChanged || pendingAutoSelectProvider == activeProvider
+        let selectionToRestore = revealId ?? (isFirstListAfterSwitch
             ? selectedSessionIdByProvider[activeProvider]
-            : previousSelectionId
+            : previousSelectionId)
+        let prefersOpenRow = revealId != nil || (previousSelection?.isOpenRow ?? false)
+        // A selection that lives in Open now must not also page its project
+        // group open.
+        let selectionToKeepListed = prefersOpenRow
+            && openRows.contains { $0.session.id == selectionToRestore }
+            ? nil
+            : selectionToRestore
         // Flat layout removes the level-1 offset entirely so session rows
         // sit flush-left. Grouped keeps the tight 6pt step set up in
         // `setupOutlineView`. Done before reloadData so the first layout
@@ -1132,7 +1163,7 @@ final class SessionListViewController: NSViewController, NSOutlineViewDataSource
         case .grouped:
             let built = buildGroupedTree(
                 from: sessionsForGrouping,
-                previousSelectionId: selectionToRestore,
+                previousSelectionId: selectionToKeepListed,
                 now: now
             )
             newRoots = built.roots
@@ -1147,19 +1178,20 @@ final class SessionListViewController: NSViewController, NSOutlineViewDataSource
         }
         rootNodes = newRoots
         sessionNodesById = newSessionNodes
+        installOpenSessionGroup(openRows)
 
         @discardableResult
         func restoreSelection(sessionId: String?) -> Bool {
             guard let sessionId,
-                  let node = sessionNodesById[sessionId] else {
+                  let node = listedNode(for: sessionId, prefersOpenRow: prefersOpenRow) else {
                 return false
             }
             // Find the owning group and expand it if currently collapsed.
             if let parent = rootNodes.first(where: { $0.children.contains(where: { $0 === node }) }),
                let parentKey = parent.projectKey,
-               !expandedProjectKeys.contains(parentKey) {
+               !isExpanded(projectKey: parentKey) {
                 outlineView.expandItem(parent)
-                expandedProjectKeys.insert(parentKey)
+                setExpanded(true, projectKey: parentKey)
                 // Persist: the user's "selection is in this group" is
                 // semantically the same expand the outline delegate callback
                 // would have fired, and we want it remembered across quits.
@@ -1171,7 +1203,7 @@ final class SessionListViewController: NSViewController, NSOutlineViewDataSource
             isProgrammaticSelectionChange = true
             outlineView.selectRowIndexes(IndexSet(integer: row), byExtendingSelection: false)
             isProgrammaticSelectionChange = false
-            if case .session(let refreshed) = node.kind {
+            if let refreshed = node.session {
                 selectedSessionIdByProvider[refreshed.provider] = refreshed.id
                 onSessionSelected?(refreshed)
             }
@@ -1190,7 +1222,7 @@ final class SessionListViewController: NSViewController, NSOutlineViewDataSource
                         if case .session = child.kind { return true }
                         return false
                     }
-                case .loadMore:
+                case .openSession, .loadMore:
                     candidate = nil
                 }
                 guard let candidate else { continue }
@@ -1213,7 +1245,7 @@ final class SessionListViewController: NSViewController, NSOutlineViewDataSource
         outlineView.reloadData()
 
         for node in rootNodes {
-            if let key = node.projectKey, expandedProjectKeys.contains(key) {
+            if let key = node.projectKey, isExpanded(projectKey: key) {
                 outlineView.expandItem(node)
             }
         }
@@ -1259,6 +1291,15 @@ final class SessionListViewController: NSViewController, NSOutlineViewDataSource
         //    first visible session once data arrives. This keeps the right
         //    panes populated instead of flashing "No Conversation".
         let restoredSelection = restoreSelection(sessionId: selectionToRestore)
+        let didReveal = restoredSelection && revealId != nil
+        if didReveal { pendingRevealSessionId = nil }
+        // Selected once; a later reload must not reopen a group that was
+        // collapsed over the selection.
+        if restoredSelection { pendingAutoSelectProvider = nil }
+        // After the scroll restoration below, which knows nothing of reveals.
+        defer {
+            if didReveal { outlineView.scrollRowToVisible(outlineView.selectedRow) }
+        }
         if !restoredSelection, providerModeChanged {
             if automaticSessionSelectionEnabled, selectFirstVisibleSession() {
                 pendingAutoSelectProvider = nil
@@ -1340,7 +1381,7 @@ final class SessionListViewController: NSViewController, NSOutlineViewDataSource
             scrollView.reflectScrolledClipView(scrollView.contentView)
         } else if filterChanged {
             if let prevId = previousSelectionId,
-               let node = sessionNodesById[prevId] {
+               let node = listedNode(for: prevId, prefersOpenRow: prefersOpenRow) {
                 let row = outlineView.row(forItem: node)
                 if row >= 0 {
                     outlineView.scrollRowToVisible(row)
@@ -1355,11 +1396,13 @@ final class SessionListViewController: NSViewController, NSOutlineViewDataSource
         } else {
             if let offset = selectionOffsetInViewport,
                let prevId = previousSelectionId,
-               let node = sessionNodesById[prevId] {
+               let node = listedNode(for: prevId, prefersOpenRow: prefersOpenRow) {
                 let newRow = outlineView.row(forItem: node)
                 if newRow >= 0 {
                     let newRowY = outlineView.rect(ofRow: newRow).origin.y
-                    let targetOrigin = NSPoint(x: savedScrollOrigin.x, y: newRowY - offset)
+                    // A session that has just opened moves up to the first group,
+                    // where there is not that much above it.
+                    let targetOrigin = NSPoint(x: savedScrollOrigin.x, y: max(0, newRowY - offset))
                     scrollView.contentView.scroll(to: targetOrigin)
                     scrollView.reflectScrolledClipView(scrollView.contentView)
                     scheduleActiveDotInvalidation()
@@ -1446,9 +1489,14 @@ final class SessionListViewController: NSViewController, NSOutlineViewDataSource
         guard let node = item as? SessionListNode else { return nil }
         switch node.kind {
         case .projectGroup(_, let label, let count, let hiddenCount, let expanded):
-            return headerCell(label: label, count: count, hiddenCount: hiddenCount, expanded: expanded)
+            return headerCell(
+                label: label, count: count, hiddenCount: hiddenCount, expanded: expanded,
+                symbolName: node.projectKey == Self.openGroupKey ? "terminal.fill" : "folder.fill"
+            )
         case .session(let session):
             return sessionCell(for: session)
+        case .openSession(let session):
+            return openSessionCell(for: session)
         case .loadMore(_, let nextStep, let remainingAfterStep, let canCollapse):
             return loadMoreCell(
                 nextStep: nextStep,
@@ -1469,6 +1517,7 @@ final class SessionListViewController: NSViewController, NSOutlineViewDataSource
             return (session.lastGitBranch?.isEmpty == false)
                 ? SidebarMetrics.branchedSessionRowHeight
                 : SidebarMetrics.sessionRowHeight
+        case .openSession:  return OpenSessionCellView.rowHeight
         // Compact hint row — smaller than sessions so it visually steps back.
         case .loadMore:     return SidebarMetrics.loadMoreRowHeight
         }
@@ -1482,7 +1531,8 @@ final class SessionListViewController: NSViewController, NSOutlineViewDataSource
         // toggles expand/collapse (header) or invokes the load-more closure
         // (load-more). Keeping them non-selectable preserves the user's
         // current session selection while those actions run.
-        case .session:      return true
+        case .session,
+             .openSession:  return true
         case .projectGroup,
              .loadMore:     return false
         }
@@ -1493,9 +1543,10 @@ final class SessionListViewController: NSViewController, NSOutlineViewDataSource
         let row = outlineView.selectedRow
         guard row >= 0,
               let node = outlineView.item(atRow: row) as? SessionListNode,
-              case .session(let session) = node.kind else {
+              let session = node.session else {
             return
         }
+        pendingRevealSessionId = nil
         onSessionSelected?(session)
         selectedSessionIdByProvider[session.provider] = session.id
         pendingAutoSelectProvider = nil
@@ -1556,14 +1607,14 @@ final class SessionListViewController: NSViewController, NSOutlineViewDataSource
     func outlineViewItemDidExpand(_ notification: Notification) {
         guard let node = notification.userInfo?["NSObject"] as? SessionListNode,
               let key = node.projectKey else { return }
-        expandedProjectKeys.insert(key)
+        setExpanded(true, projectKey: key)
         scheduleSaveExpandedState()
     }
 
     func outlineViewItemDidCollapse(_ notification: Notification) {
         guard let node = notification.userInfo?["NSObject"] as? SessionListNode,
               let key = node.projectKey else { return }
-        expandedProjectKeys.remove(key)
+        setExpanded(false, projectKey: key)
         scheduleSaveExpandedState()
     }
 
@@ -1613,17 +1664,30 @@ final class SessionListViewController: NSViewController, NSOutlineViewDataSource
             guard let self = self else { return }
             let newQuery = self.searchField.stringValue
             guard newQuery != self.currentFilter.query else { return }
-            self.currentFilter.query = newQuery
-            self.reloadData()
-            self.onHighlightQueryChanged?(
-                newQuery, self.currentFilter.searchScope.textScope ?? .everything
-            )
+            let source = self.store.sqliteConversationSource
+            let scope = self.currentFilter.searchScope.textScope
+            Task { [weak self] in
+                // Coming off the disk, what a word is found in can take a
+                // second. Read here first, it is in memory when the list asks.
+                await Task.detached(priority: .userInitiated) {
+                    if let scope { _ = source?.sessionHitCounts(newQuery, scope: scope) }
+                }.value
+                self?.commitSearch(newQuery)
+            }
         }
         pendingFilterUpdate = work
         DispatchQueue.main.asyncAfter(
             deadline: .now() + Self.filterDebounce,
             execute: work
         )
+    }
+
+    /// Lists what `query` finds, unless the search field has moved on since.
+    private func commitSearch(_ query: String) {
+        guard query == searchField.stringValue, query != currentFilter.query else { return }
+        currentFilter.query = query
+        reloadData()
+        onHighlightQueryChanged?(currentFilter.query, currentFilter.searchScope.textScope ?? .everything)
     }
 
     /// Read-only exposure of the live search query so the split VC
@@ -1712,7 +1776,9 @@ final class SessionListViewController: NSViewController, NSOutlineViewDataSource
 
     // MARK: - Cell factories
 
-    private func headerCell(label: String, count: Int, hiddenCount: Int, expanded: Bool) -> NSView {
+    private func headerCell(
+        label: String, count: Int, hiddenCount: Int, expanded: Bool, symbolName: String
+    ) -> NSView {
         let id = NSUserInterfaceItemIdentifier("SessionGroupHeaderCell")
         let cell: SessionListGroupHeaderView
         if let reused = outlineView.makeView(withIdentifier: id, owner: nil) as? SessionListGroupHeaderView {
@@ -1721,7 +1787,9 @@ final class SessionListViewController: NSViewController, NSOutlineViewDataSource
             cell = SessionListGroupHeaderView()
             cell.identifier = id
         }
-        cell.configure(label: label, count: count, hiddenCount: hiddenCount, expanded: expanded)
+        cell.configure(
+            label: label, count: count, hiddenCount: hiddenCount, expanded: expanded, symbolName: symbolName
+        )
         return cell
     }
 
@@ -1822,7 +1890,9 @@ final class SessionListViewController: NSViewController, NSOutlineViewDataSource
         // `sessions.first_prompt`) and is applied inside the resolver's
         // ladder, below `slug` — so Codex sessions with no thread-name
         // index entry show their first prompt instead of the id prefix.
-        SessionTitleResolver.resolve(session: session, firstTurnPreview: nil)
+        SessionTitleResolver.resolve(
+            session: session, givenTitle: settings.sessionTitles.text(for: session), firstTurnPreview: nil
+        )
     }
 
     /// Convenience for callers that only need the text (snapshot
@@ -1855,6 +1925,13 @@ final class SessionListViewController: NSViewController, NSOutlineViewDataSource
         pinItem.target = self
         pinItem.representedObject = session.id
         menu.addItem(pinItem)
+
+        if settings.sessionTitles.text(for: session) != nil {
+            let item = NSMenuItem(title: "Remove Title", action: #selector(removeTitleClicked(_:)), keyEquivalent: "")
+            item.target = self
+            item.representedObject = session.rawSessionId
+            menu.addItem(item)
+        }
 
         // Resume is supported for both providers: Claude via
         // `claude --resume`, Codex via `codex resume`. The verb in the
@@ -1974,11 +2051,10 @@ final class SessionListViewController: NSViewController, NSOutlineViewDataSource
     private func selectedSessionFromList() -> Session? {
         let row = outlineView.selectedRow
         guard row >= 0,
-              let node = outlineView.item(atRow: row) as? SessionListNode,
-              case .session(let session) = node.kind else {
+              let node = outlineView.item(atRow: row) as? SessionListNode else {
             return nil
         }
-        return session
+        return node.session
     }
 
     /// Main-menu target for Session → "Resume in Claude Code" (⌘R).
@@ -2039,6 +2115,11 @@ final class SessionListViewController: NSViewController, NSOutlineViewDataSource
         // sidebar rebuild picks up the new pinned set and reorders (flat)
         // / refreshes icons (grouped) on the same click. No manual reload
         // needed here.
+    }
+
+    @objc private func removeTitleClicked(_ sender: NSMenuItem) {
+        guard let sessionId = sender.representedObject as? String else { return }
+        settings.sessionTitles.remove(for: sessionId)
     }
 
     @objc private func revealJSONLClicked(_ sender: NSMenuItem) {
@@ -2243,6 +2324,159 @@ final class SessionListViewController: NSViewController, NSOutlineViewDataSource
     }
 }
 
+// MARK: - Open now
+
+extension SessionListViewController {
+    /// Provider-scoped like the project keys: the storage adds the prefix to
+    /// any key without one, which would then never match again.
+    private static let openGroupKey = "\(ProviderKind.claudeCode.rawValue):openNow"
+    /// The group starts expanded, so it is the collapse that gets remembered.
+    private static let openGroupCollapsedKey = "\(openGroupKey):collapsed"
+
+    /// Newest ask first. Sessions the index has not listed yet are left out;
+    /// there is nothing to select for them.
+    private func openSessionRows() -> [(session: Session, entry: OpenSessionBoard.Entry)] {
+        guard settings.activeProvider == .claudeCode, currentFilter.isEmpty,
+              let entries = openSessionBoard?.entries, !entries.isEmpty else { return [] }
+        let openIds = Set(entries.map(\.scopedSessionId))
+        let sessionsById = Dictionary(
+            store.sessions.lazy.filter { openIds.contains($0.id) }.map { ($0.id, $0) },
+            uniquingKeysWith: { first, _ in first }
+        )
+        return entries
+            .compactMap { entry in sessionsById[entry.scopedSessionId].map { ($0, entry) } }
+            .sorted { $0.1.lastAskedAt > $1.1.lastAskedAt }
+    }
+
+    private func installOpenSessionGroup(_ rows: [(session: Session, entry: OpenSessionBoard.Entry)]) {
+        openNodesById = [:]
+        guard !rows.isEmpty else { return }
+        let header = SessionListNode(kind: .projectGroup(
+            key: Self.openGroupKey, label: "Open now", count: rows.count, hiddenCount: 0, expanded: false
+        ))
+        header.children = rows.map { row in
+            let node = SessionListNode(kind: .openSession(row.session))
+            openNodesById[row.session.id] = node
+            return node
+        }
+        rootNodes.insert(header, at: 0)
+    }
+
+    private func listedNode(for sessionId: String, prefersOpenRow: Bool) -> SessionListNode? {
+        prefersOpenRow
+            ? openNodesById[sessionId] ?? sessionNodesById[sessionId]
+            : sessionNodesById[sessionId] ?? openNodesById[sessionId]
+    }
+
+    private func isExpanded(projectKey: String) -> Bool {
+        projectKey == Self.openGroupKey
+            ? !expandedProjectKeys.contains(Self.openGroupCollapsedKey)
+            : expandedProjectKeys.contains(projectKey)
+    }
+
+    private func setExpanded(_ isExpanded: Bool, projectKey: String) {
+        let isOpenGroup = projectKey == Self.openGroupKey
+        let key = isOpenGroup ? Self.openGroupCollapsedKey : projectKey
+        if isExpanded != isOpenGroup {
+            expandedProjectKeys.insert(key)
+        } else {
+            expandedProjectKeys.remove(key)
+        }
+    }
+
+    private func observeOpenSessions() {
+        guard let openSessionBoard else { return }
+        withObservationTracking {
+            _ = openSessionBoard.entries
+        } onChange: { [weak self] in
+            DispatchQueue.main.async {
+                self?.refreshOpenSessions()
+                self?.observeOpenSessions()
+            }
+        }
+    }
+
+    /// A reload re-selects the session and re-reads its turns, so a change of
+    /// state alone only repaints the rows it touches.
+    private func refreshOpenSessions() {
+        let rows = openSessionRows()
+        guard rows.map(\.session.id) == lastRenderSnapshot.openSessionIds else {
+            reloadData()
+            return
+        }
+        for (session, entry) in rows {
+            guard let node = openNodesById[session.id] else { continue }
+            let row = outlineView.row(forItem: node)
+            guard row >= 0, let cell = outlineView.view(atColumn: 0, row: row, makeIfNecessary: false)
+                as? OpenSessionCellView else { continue }
+            configure(cell, entry: entry, session: session)
+        }
+    }
+
+    private func configure(_ cell: OpenSessionCellView, entry: OpenSessionBoard.Entry, session: Session) {
+        cell.configure(
+            entry: entry,
+            title: settings.sessionTitles.text(for: session) ?? entry.title,
+            cost: costDisplay(for: session)
+        )
+    }
+
+    private func openSessionCell(for session: Session) -> NSView {
+        let id = NSUserInterfaceItemIdentifier("OpenSessionCell")
+        let cell = outlineView.makeView(withIdentifier: id, owner: nil) as? OpenSessionCellView
+            ?? OpenSessionCellView()
+        cell.identifier = id
+        if let entry = openSessionBoard?.entries?.first(where: { $0.scopedSessionId == session.id }) {
+            configure(cell, entry: entry, session: session)
+        }
+        return cell
+    }
+
+    private func costDisplay(for session: Session) -> (text: String, color: NSColor) {
+        let aggregate = store.sessionListAggregates[session.id]
+        let display = CostColor.display(
+            cost: aggregate?.costUSD ?? 0,
+            confidence: CostConfidence.evaluate(
+                provider: session.provider,
+                billableRequestCount: aggregate?.billableRequestCount ?? 0,
+                unavailableRequestCount: aggregate?.unavailableRequestCount ?? 0
+            ),
+            accentColor: CostColor.accent
+        )
+        return (display.text, display.color)
+    }
+
+    // MARK: Reveal
+
+    /// Select a session on behalf of another surface, undoing whatever hides
+    /// it: another source, a search, a collapsed or paged group. Without a
+    /// `sourceId` a Claude Code session is taken to be in the built-in source.
+    func revealSession(id: String, sourceId: String? = nil) {
+        let claudeCode = ProviderKind.claudeCode.rawValue
+        if let source = sourceId ?? (id.hasPrefix(claudeCode) ? claudeCode : nil),
+           settings.activeSourceId != source, !store.sessions.contains(where: { $0.id == id }) {
+            settings.setActiveSource(id: source)
+        }
+        // Text that is not applied yet would hide the session a moment later.
+        pendingFilterUpdate?.cancel()
+        searchField.stringValue = currentFilter.query
+        pendingRevealSessionId = id
+        // The rows may be the same as last time; the selection is not.
+        lastRenderSnapshot.sessionFingerprints = []
+        reloadData()
+    }
+
+    private func clearFilterHidingPendingReveal() {
+        guard let id = pendingRevealSessionId, !currentFilter.isEmpty,
+              store.sessions.contains(where: { $0.id == id }) else { return }
+        pendingFilterUpdate?.cancel()
+        searchField.stringValue = ""
+        currentFilter = SessionFilter()
+        updateFilterButtonIcon()
+        onHighlightQueryChanged?("", .everything)
+    }
+}
+
 // MARK: - SessionListNode
 
 /// NSOutlineView item wrapper for the sidebar tree.
@@ -2255,6 +2489,8 @@ private final class SessionListNode: NSObject {
     enum Kind {
         case projectGroup(key: String, label: String, count: Int, hiddenCount: Int, expanded: Bool)
         case session(Session)
+        /// The same session listed once more under Open now.
+        case openSession(Session)
         /// "Show N more" / "Show less" action row at the bottom of a
         /// paginated group. Clicking the main area bumps the group's
         /// visible-session window by one page; when `canCollapse` is true
@@ -2279,6 +2515,7 @@ private final class SessionListNode: NSObject {
         switch kind {
         case .projectGroup(let key, _, _, _, _): return "group:\(key)"
         case .session(let s):                return "session:\(s.id)"
+        case .openSession(let s):            return "open:\(s.id)"
         case .loadMore(let key, _, _, _):    return "loadMore:\(key)"
         }
     }
@@ -2292,6 +2529,19 @@ private final class SessionListNode: NSObject {
     var sessionId: String? {
         if case .session(let s) = kind { return s.id }
         return nil
+    }
+
+    /// The session of a selectable row, in either group.
+    var session: Session? {
+        switch kind {
+        case .session(let session), .openSession(let session): return session
+        case .projectGroup, .loadMore: return nil
+        }
+    }
+
+    var isOpenRow: Bool {
+        if case .openSession = kind { return true }
+        return false
     }
 
     override func isEqual(_ object: Any?) -> Bool {
@@ -2810,10 +3060,6 @@ private final class SessionListGroupHeaderView: NSTableCellView {
     required init?(coder: NSCoder) { fatalError() }
 
     private func setupSubviews() {
-        if let img = NSImage(systemSymbolName: "folder.fill", accessibilityDescription: nil) {
-            let config = NSImage.SymbolConfiguration(pointSize: 11, weight: .semibold)
-            iconView.image = img.withSymbolConfiguration(config)
-        }
         iconView.contentTintColor = .secondaryLabelColor
         iconView.imageScaling = .scaleProportionallyUpOrDown
 
@@ -2857,7 +3103,9 @@ private final class SessionListGroupHeaderView: NSTableCellView {
         ])
     }
 
-    func configure(label: String, count: Int, hiddenCount: Int, expanded: Bool) {
+    func configure(label: String, count: Int, hiddenCount: Int, expanded: Bool, symbolName: String) {
+        iconView.image = NSImage(systemSymbolName: symbolName, accessibilityDescription: nil)?
+            .withSymbolConfiguration(.init(pointSize: 11, weight: .semibold))
         labelField.stringValue = label.uppercased()
         countField.stringValue = "\(count)"
 
@@ -3178,11 +3426,50 @@ extension SessionListViewController {
     func selectedSessionIdForTesting() -> String? {
         let row = outlineView.selectedRow
         guard row >= 0,
-              let node = outlineView.item(atRow: row) as? SessionListNode,
-              case .session(let session) = node.kind else {
+              let node = outlineView.item(atRow: row) as? SessionListNode else {
             return nil
         }
-        return session.id
+        return node.session?.id
+    }
+
+    // MARK: Open now
+
+    /// Title, state and context of each open row, in row order.
+    func openNowTextsForTesting() -> [[String]] {
+        guard let group = rootNodes.first(where: { $0.projectKey == Self.openGroupKey }) else { return [] }
+        return group.children.compactMap { node in
+            let row = outlineView.row(forItem: node)
+            guard row >= 0 else { return nil }
+            return (outlineView.view(atColumn: 0, row: row, makeIfNecessary: true) as? OpenSessionCellView)?
+                .textsForTesting
+        }
+    }
+
+    func selectOpenSessionForTesting(id: String) -> Bool {
+        guard let node = openNodesById[id] else { return false }
+        let row = outlineView.row(forItem: node)
+        guard row >= 0 else { return false }
+        outlineView.selectRowIndexes(IndexSet(integer: row), byExtendingSelection: false)
+        return true
+    }
+
+    func isOpenRowSelectedForTesting() -> Bool {
+        (outlineView.item(atRow: outlineView.selectedRow) as? SessionListNode)?.isOpenRow ?? false
+    }
+
+    func contextMenuTitlesForTesting(id: String) -> [String] {
+        store.sessions.first { $0.id == id }.map { makeContextMenu(for: $0).items.map(\.title) } ?? []
+    }
+
+    func setOpenGroupExpandedForTesting(_ isExpanded: Bool) {
+        guard let group = rootNodes.first(where: { $0.projectKey == Self.openGroupKey }) else { return }
+        if isExpanded { outlineView.expandItem(group) } else { outlineView.collapseItem(group) }
+    }
+
+    func applySearchForTesting(_ query: String) {
+        searchField.stringValue = query
+        currentFilter.query = query
+        reloadData()
     }
 
     // MARK: Pagination seams (task 6.11)
@@ -3318,7 +3605,7 @@ final class SessionListOutlineView: NSOutlineView {
         let row = self.row(at: point)
         guard row >= 0,
               let node = self.item(atRow: row) as? SessionListNode,
-              case .session(let session) = node.kind
+              let session = node.session
         else { return nil }
         return menuProvider?(session)
     }
@@ -3371,7 +3658,7 @@ final class SessionListOutlineView: NSOutlineView {
                     onLoadMoreClicked?(projectKey)
                 }
                 return
-            case .session:
+            case .session, .openSession:
                 break  // fall through to super
             }
         }

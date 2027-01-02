@@ -20,13 +20,14 @@ struct RichEntry: Sendable, Equatable, Codable {
     let requestId: String?
     let messageId: String?
     let model: String?
-    let stopReason: String?
-    let usage: RawEntry.UsageData?
+    private(set) var stopReason: String?
+    private(set) var usage: RawEntry.UsageData?
 
     let blocks: [RichContentBlock]
 
     /// Original JSONL line, kept for the Raw tab.
-    let rawJSON: Data
+    /// Empty where a reader has no use for it and many entries to hold.
+    var rawJSON: Data
 
     /// `true` if this is a Claude Code auto-injected **image source meta** entry
     /// (a user entry whose only content is `[Image source: /path]` text).
@@ -114,6 +115,12 @@ struct RichEntry: Sendable, Equatable, Codable {
         self.agentId = agentId
         self.isCompactSummary = isCompactSummary
         self.gitBranch = gitBranch
+    }
+
+    /// A replay can finish a streamed response without changing its identity.
+    mutating func adoptUsage(from snapshot: RichEntry) {
+        stopReason = snapshot.stopReason
+        usage = snapshot.usage
     }
 
     func withSessionId(_ newSessionId: String) -> RichEntry {

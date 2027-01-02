@@ -698,3 +698,69 @@ struct StoreSourcePayload: Sendable, Equatable {
 
     init() {}
 }
+
+// MARK: - Reading only the end of a session again
+
+/// Which turn each stored line of a session belongs to, and where the line
+/// is in its file.
+struct StoreImportedSession: Sendable {
+    struct Turn: Sendable {
+        let id: String
+        let sourceId: Int64
+        let startTime: Date?
+    }
+
+    struct Step: Sendable {
+        let uuid: String
+        let turnId: String
+        let sourceId: Int64
+        let ordinal: Int
+        let timestamp: Date?
+        let kind: String
+        let requestId: String?
+        let agentId: String?
+    }
+
+    struct Line: Sendable {
+        let uuid: String
+        let sourceId: Int64
+        let byteOffset: Int64
+        let byteLength: Int64
+        let number: Int
+    }
+
+    struct Link: Sendable {
+        let agentId: String
+        /// The step that started the agent.
+        let stepUuid: String
+        /// Set for a workflow only.
+        let workflowStatus: String?
+    }
+
+    let shell: StoreSessionRow
+    let sources: [StoreSourceFile]
+    /// In display order.
+    let turns: [Turn]
+    let steps: [Step]
+    let lines: [Line]
+    let links: [Link]
+    /// A file of this session holds lines of another session as well.
+    let sharesFiles: Bool
+    /// A request of it has no price yet, or one from an older table.
+    let hasStaleCosts: Bool
+}
+
+/// The end of a session, read again from some turn on.
+struct StoreSessionTail: Sendable {
+    struct Part: Sendable {
+        let source: StoreSourceFile
+        /// Everything the file has from here on is in `payload`.
+        let byteOffset: Int64
+        let payload: StoreSourcePayload
+    }
+
+    let shell: StoreSessionRow
+    /// The stored turns that `parts` holds a newer version of.
+    let replacedTurnIds: Set<String>
+    let parts: [Part]
+}

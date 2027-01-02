@@ -224,7 +224,7 @@ enum SubAgentLinker {
             guard let blocks = env.message?.content?.blocks else { continue }
             switch env.type {
             case "assistant":
-                for b in blocks where b.type == "tool_use" && (b.name == "Agent" || b.name == "Workflow") {
+                for b in agentCalls(in: blocks) {
                     guard let id = b.id else { continue }
                     pending[id] = PendingCall(
                         toolName: b.name ?? "",
@@ -295,6 +295,16 @@ enum SubAgentLinker {
             links: links,
             droppedToolUseIdsMissingAgentId: dropped
         )
+    }
+
+    /// The calls in `line` whose results `extractDetailed` looks for.
+    static func callIds(in line: Data) -> [String] {
+        guard let env = try? JSONDecoder().decode(Envelope.self, from: line), env.type == "assistant" else { return [] }
+        return agentCalls(in: env.message?.content?.blocks ?? []).compactMap(\.id)
+    }
+
+    private static func agentCalls(in blocks: [Envelope.Block]) -> [Envelope.Block] {
+        blocks.filter { $0.type == "tool_use" && ($0.name == "Agent" || $0.name == "Workflow") }
     }
 
     /// Convenience: load a parent file from disk and extract every link.

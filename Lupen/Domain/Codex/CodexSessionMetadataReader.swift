@@ -86,6 +86,7 @@ enum CodexSessionMetadataReader {
             agentRole: agentRole,
             subagentParentThreadId: envelope.payload?.subagentParentThreadId
                 ?? envelope.subagentParentThreadId,
+            isStartedByCodex: (envelope.payload?.source ?? envelope.source)?.isCodex ?? false,
             titleHint: nil,
             gitBranch: envelope.payload?.git?.branch ?? envelope.git?.branch
         )
@@ -219,17 +220,22 @@ enum CodexSessionMetadataReader {
 
     private struct SourceEnvelope: Decodable {
         let subagent: Subagent?
+        let isCodex: Bool
 
         init(from decoder: Decoder) throws {
             guard let container = try? decoder.container(keyedBy: CodingKeys.self) else {
                 subagent = nil
+                isCodex = false
                 return
             }
-            subagent = try container.decodeIfPresent(Subagent.self, forKey: .subagent)
+            // Only a spawned thread has more to say than its name, as in
+            // `{"subagent":"review"}`.
+            subagent = try? container.decode(Subagent.self, forKey: .subagent)
+            isCodex = [CodingKeys.subagent, .internal].contains { (try? container.decodeNil(forKey: $0)) == false }
         }
 
         private enum CodingKeys: String, CodingKey {
-            case subagent
+            case subagent, `internal`
         }
     }
 

@@ -190,9 +190,6 @@ struct CLITimeReport {
         CLIOutput.line("\(provider.cliLabel) · \(periodLabel)")
         CLIOutput.line()
 
-        // TOKENS is the store's per-bucket token sum (input + output + cache);
-        // it excludes Codex reasoning tokens, matching the GUI Reports buckets
-        // — so it can read slightly lower than `summary`'s context-token figure.
         let table = CLITable(
             columns: [
                 .init(granularity.columnHeader),

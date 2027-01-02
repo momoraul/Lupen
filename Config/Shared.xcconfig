@@ -8,6 +8,12 @@ PRODUCT_BUNDLE_IDENTIFIER = com.momoraul.lupen
 INFOPLIST_KEY_CFBundleDisplayName = Lupen
 INFOPLIST_KEY_NSHumanReadableCopyright = Copyright © 2026 jaden (@momoraul). MIT License. Not affiliated with Anthropic.
 
+// --- URL scheme -------------------------------------------------------------
+// `lupen://session/<id>`. INFOPLIST_KEY_* has no form for URL types, so they
+// sit in a partial Info.plist that Xcode merges into the generated one.
+
+INFOPLIST_FILE = Config/Info.plist
+
 // --- Version ----------------------------------------------------------------
 // Bump MARKETING_VERSION for user-visible releases, CURRENT_PROJECT_VERSION
 // for every build that ships (TestFlight / Developer ID notarization).

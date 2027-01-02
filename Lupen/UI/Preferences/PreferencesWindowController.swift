@@ -22,14 +22,19 @@ import SwiftUI
 @MainActor
 final class PreferencesWindowController: NSWindowController, NSWindowDelegate {
 
+    static let defaultFrameAutosaveName = "PreferencesWindow"
+
     private let settings: AppSettings
+    private let scroller = PreferencesForm.Scroller()
 
     init(
         settings: AppSettings,
         onRevealLogFile: @escaping () -> Void,
         onClearCacheAndReparse: @escaping () -> Void,
         onCheckIndexIntegrity: @escaping () -> Void,
-        statuslineService: StatuslineConnectionService? = nil
+        statuslineService: StatuslineConnectionService? = nil,
+        sessionReplies: SessionReplies? = nil,
+        frameAutosaveName: String? = defaultFrameAutosaveName
     ) {
         self.settings = settings
 
@@ -46,7 +51,6 @@ final class PreferencesWindowController: NSWindowController, NSWindowDelegate {
         // other secondary window in the app.
         window.isReleasedWhenClosed = false
         window.center()
-        window.setFrameAutosaveName("PreferencesWindow")
 
         super.init(window: window)
         window.delegate = self
@@ -56,7 +60,9 @@ final class PreferencesWindowController: NSWindowController, NSWindowDelegate {
             onRevealLogFile: onRevealLogFile,
             onClearCacheAndReparse: onClearCacheAndReparse,
             onCheckIndexIntegrity: onCheckIndexIntegrity,
-            statuslineService: statuslineService
+            statuslineService: statuslineService,
+            sessionReplies: sessionReplies,
+            scroller: scroller
         )
         let hosting = NSHostingController(rootView: root)
         // Auto-size to SwiftUI content. Form.grouped drives the window height
@@ -64,13 +70,15 @@ final class PreferencesWindowController: NSWindowController, NSWindowDelegate {
         // disappearing auto-resizes the window cleanly.
         hosting.sizingOptions = [.preferredContentSize]
         window.contentViewController = hosting
+        _ = window.restoreFrame(autosaveName: frameAutosaveName)
     }
 
     @available(*, unavailable)
     required init?(coder: NSCoder) { fatalError() }
 
-    func show() {
+    func show(_ section: PreferencesForm.Anchor? = nil) {
         window?.bringToFront()
+        scroller.target = section
     }
 
     // MARK: - NSWindowDelegate

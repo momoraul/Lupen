@@ -32,6 +32,13 @@ Lupen accepts a rollout file only when its first line is readable as
 first-line reader is capped at 1 MiB so modern Codex metadata with large system
 prompt fields is accepted while corrupt files without a newline stay bounded.
 
+Codex compresses a rollout that nobody wrote to for a week into
+`rollout-*.jsonl.zst` and removes the `.jsonl`. macOS has no zstd decoder, so
+Lupen does not read that form. A session that was imported before keeps its
+rows; its raw lines are gone, Verify Costs shows it as a warning, and a rebuilt
+index does not have it any more. A session that was compressed before Lupen saw
+it does not appear.
+
 `session_index.jsonl`, when present, is used as a title hint source only. The
 rollout JSONL itself remains authoritative for session visibility, turns,
 usage, and raw payloads because Codex can show sessions that are missing from
@@ -79,7 +86,8 @@ Important entry shapes:
 | `response_item` + `function_call_output` | tool result step |
 | `event_msg` + `patch_apply_end` | edit result step |
 | `event_msg` + `token_count` | usage event attached to the current turn |
-| `turn_aborted` / `task_complete` | turn terminator |
+| `task_complete` | ends the turn; a stop step when no reply did |
+| `turn_aborted` | ends the turn with an interruption step; the only sign that a turn was interrupted |
 
 Tool display names are normalized into Lupen's existing vocabulary:
 
@@ -102,8 +110,9 @@ Supported line-shape allowlist:
 | `turn_context` | Top-level turn context |
 | `turn_aborted` | Top-level terminator |
 | `task_complete` | Top-level terminator |
-| `response_item` | `message`, `reasoning`, `function_call`, `custom_tool_call`, `function_call_output`, `custom_tool_call_output` |
-| `event_msg` | `turn_context`, `user_message`, `agent_message`, `agent_reasoning`, `token_count`, `patch_apply_begin`, `patch_apply_end`, `turn_aborted`, `task_complete` |
+| `token_usage_record`, `world_state`, `inter_agent_communication_metadata` | Known, not read |
+| `response_item` | `message`, `reasoning`, `function_call`, `custom_tool_call`, `function_call_output`, `custom_tool_call_output`; known, not read: `compaction`, `additional_tools`, `configuration_update`, `agent_message` |
+| `event_msg` | `turn_context`, `user_message`, `agent_message`, `agent_reasoning`, `token_count`, `patch_apply_begin`, `patch_apply_end`, `turn_aborted`, `task_complete`; known, not read: `item_completed`, `raw_response_completed`, `thread_settings_applied` |
 
 Any decoded line outside that allowlist emits `codexUnknownLineType` with an
 `entry.type/payload.type` label. Lupen keeps the raw line available for the Raw
@@ -164,20 +173,21 @@ Codex token events may provide:
 Lupen uses `last_token_usage` when available. When only cumulative totals are
 present, it computes a delta from the previous cumulative event.
 
-OpenAI-style cached input is inclusive: `input_tokens` includes
-`cached_input_tokens`. Lupen normalizes this into its provider-neutral token
-model:
+OpenAI-style totals are inclusive: `input_tokens` includes
+`cached_input_tokens`, and `output_tokens` includes `reasoning_output_tokens`
+(`total_tokens` is `input_tokens + output_tokens`). Lupen normalizes this into
+its provider-neutral token model:
 
 ```text
 fresh input       = max(0, input_tokens - cached_input_tokens)
 cache read input  = cached_input_tokens
-output            = output_tokens
+output            = max(0, output_tokens - reasoning_output_tokens)
 reasoning output  = reasoning_output_tokens
 cache creation    = 0
 ```
 
-Reasoning output is kept as a separate token count and folded into output cost
-for pricing.
+Reasoning output is kept as a separate token count. Token totals and the output
+cost add the two together again.
 
 ## Deduplication And Forks
 

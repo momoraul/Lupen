@@ -91,10 +91,11 @@ struct CLITopReport {
             .map { Row(key: $0.bucketKey, project: nil, title: nil, costUSD: $0.costUSD, requests: $0.requestCount) }
     }
 
-    /// Short session id for display. The full id stays in `--json`/`--csv`
-    /// for scripting.
+    /// Short session id for display, without the source it is stored under:
+    /// `lupen resume` takes it. The full id stays in `--json`/`--csv` for
+    /// scripting.
     static func shortID(_ id: String) -> String {
-        id.count > 8 ? String(id.prefix(8)) : id
+        String((id.split(separator: ":").last ?? "").prefix(8))
     }
 
     static func truncate(_ value: String, _ max: Int) -> String {

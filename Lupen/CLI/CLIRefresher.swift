@@ -43,6 +43,8 @@ enum CLIRefresher {
         progress: (String) -> Void = { _ in }
     ) -> Outcome {
         let coordinator = ProviderIndexCoordinator(source: source, store: store)
+        // A one-shot command has no GUI idle callback to refresh old prices.
+        coordinator.configuration.refreshStaleCosts = true
         let tally = Tally()
         coordinator.start(eventSink: { event in tally.record(event) })
         // `waitUntilIdle` returns as soon as the queue drains, or after the
@@ -74,7 +76,7 @@ enum CLIRefresher {
             switch event {
             case .unitImported: imported += 1
             case .unitFailed: failed += 1
-            case .metadataScanCompleted, .idle: break
+            case .metadataScanCompleted, .liveChangesQueued, .idle: break
             }
         }
 

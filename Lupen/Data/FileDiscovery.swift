@@ -36,8 +36,10 @@ struct FileDiscovery {
         let agentId: String?
     }
 
-    var baseDirectory: URL {
-        if let configDir = ProcessInfo.processInfo.environment["CLAUDE_CONFIG_DIR"] {
+    var baseDirectory: URL { Self.baseDirectory(environment: ProcessInfo.processInfo.environment) }
+
+    static func baseDirectory(environment: [String: String]) -> URL {
+        if let configDir = environment["CLAUDE_CONFIG_DIR"] {
             return URL(fileURLWithPath: configDir)
         }
         return FileManager.default.homeDirectoryForCurrentUser
@@ -111,6 +113,14 @@ struct FileDiscovery {
             )
         }
         return DiscoveryResult(files: results, failures: failures)
+    }
+
+    /// The file named after the session, without reading what else there is.
+    func transcriptPath(ofSession sessionId: String, in projectsDir: URL) -> String? {
+        let root = projectsDir.standardizedFileURL.path
+        let projects = (try? FileManager.default.contentsOfDirectory(atPath: root)) ?? []
+        return projects.lazy.map { "\(root)/\($0)/\(sessionId).jsonl" }
+            .first(where: FileManager.default.fileExists)
     }
 
     /// Real Claude Code layout (Apr 2026):

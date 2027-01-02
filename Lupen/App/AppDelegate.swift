@@ -202,7 +202,7 @@ enum HeadlessSmokeTestRunner {
 }
 
 @MainActor
-final class AppDelegate: NSObject, NSApplicationDelegate {
+final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation {
 
     private var store: AppStateStore!
     private var settings: AppSettings!
@@ -212,6 +212,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     private var reportsWindowController: ReportsWindowController?
     private var verifyCostsWindowController: VerifyCostsWindowController?
     private var preferencesWindowController: PreferencesWindowController?
+    private var floatingSessionsController: FloatingSessionsController?
+    private lazy var sessionReplies = SessionReplies()
     private var manageSessionsWindowController: ManageSessionsWindowController?
     /// Store cache the manage window uses to read an inactive provider's index.
     private var managedReadStores: [String: ProviderStore] = [:]
@@ -238,6 +240,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     /// `sqliteFirstActivate`.
     private var sourceIndexFingerprints: [String: String] = [:]
     private var smokeTestCompleted = false
+    /// A link that launched Lupen, when it arrives before the dashboard exists.
+    private var linkAwaitingDashboard: SessionLink?
 
     private func smokeCheckpointMetadata(_ metadata: [String: String] = [:]) -> [String: String] {
         smokeTest?.checkpointMetadata(metadata) ?? metadata
@@ -351,11 +355,14 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             settings: settings,
             rateLimitSampleStore: rateLimitSampleStore
         )
+        // Tests must not list the sessions running on the developer's Mac.
+        let openSessionBoard = isTestHost ? nil : OpenSessionBoard(store: store, settings: settings)
         // Bind the local first, then store it — avoids a `dashboardController!`
         // force-unwrap on the launch path.
         let dashboard = DashboardWindowController(
             store: store,
             settings: settings,
+            openSessionBoard: openSessionBoard,
             autoSelectFirstSessionOnShow: !launchDiagnosticsConfig.dashboardAutoSelectDisabled,
             openLogsAction: { [weak self] in
                 self?.openLogs(nil)
@@ -372,8 +379,25 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             guard let self else { return nil }
             return StatusBarMenuBuilder.makeMenu(
                 target: self,
-                verifyTitle: self.settings.activeProvider.verificationMenuTitle
+                verifyTitle: self.settings.activeProvider.verificationMenuTitle,
+                showsFloatingSessions: self.settings.floatingSessions.isShown
             )
+        }
+
+        if let openSessionBoard, smokeTest == nil {
+            openSessionBoard.openIndex = { [weak self] in self?.openClaudeCodeIndex() }
+            let floating = FloatingSessionsController(
+                board: openSessionBoard,
+                codexBoard: OpenCodexBoard(),
+                settings: settings,
+                replies: sessionReplies,
+                openInLupen: {
+                    dashboard.showOverview(sessionId: $0, sourceId: ProviderScopedID(value: $0)?.provider.rawValue)
+                },
+                openReplySettings: { [weak self] in self?.showPreferences(.floatingSessions) }
+            )
+            floatingSessionsController = floating
+            floating.start()
         }
 
         // Honour the user's "Open Dashboard on launch" preference. Skip
@@ -436,6 +460,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
                 codexHome: codexHomeURLFromSettings()
             ))
         }
+        if let link = linkAwaitingDashboard {
+            linkAwaitingDashboard = nil
+            openSession(link)
+        }
         if smokeTest != nil {
             pollSmokeTestCompletion(provider: startupProvider)
         }
@@ -473,8 +501,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
 
     /// Plan 3.5: provider switch = projection swap. The target
     /// provider's driver is created on first use and merely re-projects
-    /// afterwards (a pair of SQLite reads — never a parse); all other
-    /// drivers keep importing with their store writes muted.
+    /// afterwards (SQLite reads in the background — never a parse); all
+    /// other drivers keep importing with their store writes muted.
     private func sqliteFirstActivate(provider: ProviderKind, codexHome: URL?) {
         guard let store else { return }
         let resolvedRoot: URL
@@ -534,6 +562,29 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
                 context: "App"
             )
             store.isLoading = false
+        }
+    }
+
+    /// The open sessions are Claude Code's, whichever source is on screen. Its
+    /// index then goes on in the background, as after a switch away from it.
+    private func openClaudeCodeIndex() -> OpenSessionBoard.Index? {
+        let activation = BuiltinSourceActivationPlan(
+            provider: .claudeCode, resolvedRoot: FileDiscovery().projectsDirectory
+        )
+        let sourceId = activation.sessionSource.id
+        // While it is the one on screen, the projection swap opens it.
+        guard let store, store.activeSource.id != sourceId,
+              settings.resolvedSources.source(id: sourceId)?.enabled == true else { return nil }
+        if sqliteFirstStartups[sourceId] == nil {
+            let startup = try? SQLiteFirstStartup(
+                source: activation.indexSource, appStore: store, sourceId: sourceId
+            )
+            startup?.deactivateProjection()
+            startup?.start()
+            sqliteFirstStartups[sourceId] = startup
+        }
+        return sqliteFirstStartups[sourceId].map {
+            OpenSessionBoard.Index(source: $0.conversationSource, importDelayedChanges: $0.importDelayedChanges)
         }
     }
 
@@ -1160,6 +1211,14 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         dashboardItem.target = self
         windowMenu.addItem(dashboardItem)
 
+        let floatingItem = NSMenuItem(
+            title: "Floating Sessions",
+            action: #selector(toggleFloatingSessions(_:)),
+            keyEquivalent: ""
+        )
+        floatingItem.target = self
+        windowMenu.addItem(floatingItem)
+
         let reportsItem = NSMenuItem(
             title: "Reports…",
             action: #selector(openReports(_:)),
@@ -1351,13 +1410,18 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     /// the SwiftUI hosting controller isn't paid for until the user asks
     /// for it.
     @objc func openPreferences(_ sender: Any?) {
+        showPreferences()
+    }
+
+    private func showPreferences(_ section: PreferencesForm.Anchor? = nil) {
         if preferencesWindowController == nil {
             preferencesWindowController = PreferencesWindowController(
                 settings: settings,
                 onRevealLogFile: { [weak self] in self?.revealLogFileInFinder(nil) },
                 onClearCacheAndReparse: { [weak self] in self?.clearCacheAndReparse(nil) },
                 onCheckIndexIntegrity: { [weak self] in self?.checkIndexIntegrity(nil) },
-                statuslineService: statuslineService
+                statuslineService: statuslineService,
+                sessionReplies: sessionReplies
             )
         }
         // Re-derive state when the window opens so the user sees the
@@ -1368,7 +1432,21 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             statuslineService.refreshState()
             statuslineService.syncSamplePrefsFromStore()
         }
-        preferencesWindowController?.show()
+        sessionReplies.refresh()
+        preferencesWindowController?.show(section)
+    }
+
+    // MARK: - Floating sessions window
+
+    @objc func toggleFloatingSessions(_ sender: Any?) {
+        settings.floatingSessions.isShown.toggle()
+    }
+
+    func validateMenuItem(_ menuItem: NSMenuItem) -> Bool {
+        if menuItem.action == #selector(toggleFloatingSessions(_:)) {
+            menuItem.state = settings.floatingSessions.isShown ? .on : .off
+        }
+        return true
     }
 
     // MARK: - Dashboard window (Window ▸ Dashboard)
@@ -1384,6 +1462,49 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     /// future surface that can't reach the controller directly).
     @objc private func handleOpenDashboardNotification(_ note: Notification) {
         dashboardController.showDashboard()
+    }
+
+    // MARK: - Session links
+
+    func application(_ application: NSApplication, open urls: [URL]) {
+        for url in urls {
+            guard let link = SessionLink(url: url) else {
+                LoggerService.shared.warning(
+                    "Ignored a link that does not name a session: \(url.absoluteString.prefix(200))",
+                    context: "App"
+                )
+                continue
+            }
+            openSession(link)
+        }
+    }
+
+    private func openSession(_ link: SessionLink) {
+        guard let dashboardController else {
+            linkAwaitingDashboard = link
+            return
+        }
+        let active = settings.activeSourceId
+        let sources = settings.enabledResolvedSources
+        for source in sources.filter({ $0.id == active }) + sources.filter({ $0.id != active }) {
+            do {
+                let index = LupenPaths.indexDatabaseURL(forSourceId: source.id)
+                if let id = try ProviderStore.listedSessionId(rawId: link.rawSessionId, indexURL: index) {
+                    dashboardController.showOverview(sessionId: id, sourceId: source.id)
+                    return
+                }
+            } catch {
+                LoggerService.shared.warning(
+                    "Could not look for a linked session in \(source.id): \(error)", context: "App"
+                )
+            }
+        }
+        // Most likely a session too new to be indexed.
+        LoggerService.shared.info("Linked session \(link.rawSessionId) is not indexed yet", context: "App")
+        dashboardController.showOverview(
+            sessionId: ProviderScopedID(provider: link.likelyProvider, rawSessionId: link.rawSessionId).value,
+            sourceId: link.likelyProvider.rawValue
+        )
     }
 
     // MARK: - Logs window (Window ▸ Logs…)
@@ -1417,7 +1538,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         The sidebar repopulates as sessions are re-indexed; your provider logs on disk are not modified.
 
         Use this if the numbers look wrong or after a provider format change.
-        """) else { return }
+        """ + RebuildLoss.note(for: sqliteFirstStartups.values.map(\.coordinator.store))) else { return }
 
         for startup in sqliteFirstStartups.values {
             startup.rebuildIndex()
@@ -1476,7 +1597,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         Lupen found corruption in its derived session index. Rebuild it now? \
         Lupen will re-scan your session logs in the background; your logs on disk \
         are not modified.
-        """) else { return }
+        """ + RebuildLoss.note(for: corrupt.map(\.coordinator.store))) else { return }
         // Re-check liveness: a source may have been switched/removed while the
         // modal was open. Only repair drivers still owned by AppDelegate, and
         // use the file-level rebuild (a corrupt b-tree can't be wiped in place).

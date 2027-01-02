@@ -3,6 +3,7 @@ import AppKit
 /// Main dashboard window — standard macOS window with toolbar.
 final class DashboardWindow: NSWindow, NSToolbarDelegate {
 
+    static let defaultFrameAutosaveName = "DashboardWindow"
     static let logButtonId = NSToolbarItem.Identifier("openLogs")
 
     var onOpenLogs: (() -> Void)?
@@ -17,12 +18,10 @@ final class DashboardWindow: NSWindow, NSToolbarDelegate {
 
         title = "Lupen"
         minSize = NSSize(width: 800, height: 500)
-        setFrameAutosaveName("DashboardWindow")
         isReleasedWhenClosed = false
         tabbingMode = .disallowed
         backgroundColor = .windowBackgroundColor
         titlebarAppearsTransparent = false
-        center()
 
         // The log window is a maintainer-only diagnostic; its toolbar button
         // (the toolbar's only item) ships in DEBUG builds only. In RELEASE the
