@@ -187,6 +187,33 @@ OpenAI**; it only reads local log files written to your machine.
 
 ## Changelog
 
+### v0.14.0 — _2027-01-02_
+
+Pick up a session where you left off and see which requests need your attention.
+
+- **Session overview** — See your last question, the answer, pending requests
+  and earlier work. Switch between Overview and Turns in the title bar.
+  Lupen builds the overview locally without calling a model.
+- **Open sessions** — Find active sessions at the top of the list and see
+  which ones are working or waiting for you.
+- **Floating Sessions** — Keep Claude Code and optionally Codex sessions
+  visible above other windows. Choose **Mark as Seen** to dim a waiting
+  badge without replying or approving anything. A new request brings
+  the badge back. Enable the floating window in Settings.
+- **Replies to Claude Code** — Send prompts, file paths and registered
+  skill or plugin commands from the floating window. Install the optional
+  plugin once in Settings. Lupen checks for updates at launch and asks
+  you to reload plugins only if an open session fails to update.
+  See [Security](SECURITY.md#replying-to-a-session-off-by-default) for
+  details about signed replies.
+- **Codex costs** — Reasoning tokens no longer count twice. The higher
+  rate for prompts over 272k tokens now applies to individual requests.
+  Totals include previously missing review and compaction sessions.
+- **Model pricing** — Added prices for Opus 5.6, Sonnet 5.6 and GPT-6.3 Astra.
+- **Indexing** — Lupen reads new entries as sessions grow and stays
+  responsive when you switch providers. After this update it rereads
+  Codex sessions once in the background. Large histories may take a while.
+
 ### v0.13.0 — _2026-11-19_
 
 Correct costs for the Claude 5.5 generation and the Codex GPT-6 line.
